@@ -48,8 +48,8 @@ Two players pay a fixed `0.05 MON` arcade entry fee into `FlashDuel.sol` (**90%*
 
 | Field | Value |
 |---|---|
-| **Contract (`FlashDuel`)** | `0xdecedc3474c159efe259c71a72282074a0a97c5a` |
-| **Explorer Link** | [https://testnet.monadvision.com/address/0xdecedc3474c159efe259c71a72282074a0a97c5a](https://testnet.monadvision.com/address/0xdecedc3474c159efe259c71a72282074a0a97c5a) |
+| **Contract (`FlashDuel`)** | `0x638f0433327045cf3e8f561b570e07175387d134` |
+| **Explorer Link** | [https://testnet.monadvision.com/address/0x638f0433327045cf3e8f561b570e07175387d134](https://testnet.monadvision.com/address/0x638f0433327045cf3e8f561b570e07175387d134) |
 | **Chain ID** | `10143` |
 | **Native Token** | `MON` |
 | **Official RPC URL** | `https://testnet-rpc.monad.xyz` (frontend uses fallback: Ankr → dRPC → official) |

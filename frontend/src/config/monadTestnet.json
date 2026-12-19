@@ -1,0 +1,286 @@
+{
+  "network": "monadTestnet",
+  "chainId": 10143,
+  "contractName": "FlashDuel",
+  "address": "0x638f0433327045cf3e8f561b570e07175387d134",
+  "deployer": "0xf5cb7414233ec58560ccbf76d44f0941f76ccdc2",
+  "protocolTreasury": "0xf5cb7414233ec58560ccbf76d44f0941f76ccdc2",
+  "explorerUrl": "https://testnet.monadvision.com/address/0x638f0433327045cf3e8f561b570e07175387d134",
+  "deployedAt": "2026-12-19T12:28:03.360Z",
+  "abi": [
+    {
+      "inputs": [{ "internalType": "address", "name": "_protocolTreasury", "type": "address" }],
+      "stateMutability": "nonpayable",
+      "type": "constructor"
+    },
+    { "inputs": [], "name": "AbandonTimeoutNotReached", "type": "error" },
+    { "inputs": [], "name": "AlreadyReady", "type": "error" },
+    { "inputs": [], "name": "CannotJoinOwnDuel", "type": "error" },
+    { "inputs": [], "name": "DuelNotActive", "type": "error" },
+    { "inputs": [], "name": "DuelNotOpen", "type": "error" },
+    { "inputs": [], "name": "FeeTooHigh", "type": "error" },
+    { "inputs": [], "name": "InvalidEntryFee", "type": "error" },
+    { "inputs": [], "name": "NoActiveRound", "type": "error" },
+    { "inputs": [], "name": "NotCreator", "type": "error" },
+    { "inputs": [], "name": "NotDuelPlayer", "type": "error" },
+    { "inputs": [], "name": "NotOwner", "type": "error" },
+    { "inputs": [], "name": "ReadyTimeoutExpired", "type": "error" },
+    { "inputs": [], "name": "ReadyTimeoutNotReached", "type": "error" },
+    { "inputs": [], "name": "ReentrancyGuardReentrantCall", "type": "error" },
+    { "inputs": [], "name": "RoundAlreadyActive", "type": "error" },
+    { "inputs": [], "name": "RoundNotTimedOut", "type": "error" },
+    { "inputs": [], "name": "RoundTimedOut", "type": "error" },
+    { "inputs": [], "name": "SeasonNotEnded", "type": "error" },
+    { "inputs": [], "name": "TransferFailed", "type": "error" },
+    { "inputs": [], "name": "ZeroAddress", "type": "error" },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": false, "internalType": "address", "name": "protocolTreasury", "type": "address" },
+        { "indexed": false, "internalType": "uint256", "name": "protocolFeeBps", "type": "uint256" }
+      ],
+      "name": "ConfigUpdated",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": true, "internalType": "uint256", "name": "duelId", "type": "uint256" },
+        { "indexed": true, "internalType": "address", "name": "claimant", "type": "address" },
+        { "indexed": true, "internalType": "address", "name": "abandonedBy", "type": "address" }
+      ],
+      "name": "DuelAbandoned",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": true, "internalType": "uint256", "name": "duelId", "type": "uint256" },
+        { "indexed": true, "internalType": "address", "name": "creator", "type": "address" },
+        { "indexed": false, "internalType": "uint256", "name": "refundAmount", "type": "uint256" }
+      ],
+      "name": "DuelCancelled",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": true, "internalType": "uint256", "name": "duelId", "type": "uint256" },
+        { "indexed": true, "internalType": "address", "name": "creator", "type": "address" },
+        { "indexed": false, "internalType": "uint256", "name": "season", "type": "uint256" },
+        { "indexed": false, "internalType": "uint256", "name": "entryFee", "type": "uint256" }
+      ],
+      "name": "DuelCreated",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": true, "internalType": "uint256", "name": "duelId", "type": "uint256" },
+        { "indexed": true, "internalType": "address", "name": "winner", "type": "address" },
+        { "indexed": true, "internalType": "address", "name": "loser", "type": "address" },
+        { "indexed": false, "internalType": "uint256", "name": "season", "type": "uint256" },
+        { "indexed": false, "internalType": "uint256", "name": "winnerSeasonTrophies", "type": "uint256" },
+        { "indexed": false, "internalType": "uint256", "name": "loserSeasonTrophies", "type": "uint256" },
+        { "indexed": false, "internalType": "bool", "name": "trophiesUpdated", "type": "bool" }
+      ],
+      "name": "DuelEnded",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": true, "internalType": "uint256", "name": "duelId", "type": "uint256" },
+        { "indexed": false, "internalType": "uint256", "name": "season", "type": "uint256" }
+      ],
+      "name": "DuelForfeitedBoth",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": true, "internalType": "uint256", "name": "duelId", "type": "uint256" },
+        { "indexed": true, "internalType": "address", "name": "playerA", "type": "address" },
+        { "indexed": true, "internalType": "address", "name": "playerB", "type": "address" },
+        { "indexed": false, "internalType": "uint256", "name": "season", "type": "uint256" }
+      ],
+      "name": "DuelJoined",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": true, "internalType": "uint256", "name": "duelId", "type": "uint256" },
+        { "indexed": true, "internalType": "uint256", "name": "season", "type": "uint256" },
+        { "indexed": false, "internalType": "uint256", "name": "poolContribution", "type": "uint256" },
+        { "indexed": false, "internalType": "uint256", "name": "treasuryFee", "type": "uint256" },
+        { "indexed": false, "internalType": "uint256", "name": "newWeeklyPrizePool", "type": "uint256" }
+      ],
+      "name": "EntryFeeSplit",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": true, "internalType": "uint256", "name": "duelId", "type": "uint256" },
+        { "indexed": false, "internalType": "uint8", "name": "nextRound", "type": "uint8" },
+        { "indexed": true, "internalType": "address", "name": "player", "type": "address" },
+        { "indexed": false, "internalType": "bool", "name": "readyA", "type": "bool" },
+        { "indexed": false, "internalType": "bool", "name": "readyB", "type": "bool" }
+      ],
+      "name": "PlayerReady",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": true, "internalType": "uint256", "name": "duelId", "type": "uint256" },
+        { "indexed": false, "internalType": "uint8", "name": "roundNumber", "type": "uint8" },
+        { "indexed": true, "internalType": "address", "name": "shooter", "type": "address" },
+        { "indexed": true, "internalType": "address", "name": "roundWinner", "type": "address" },
+        { "indexed": false, "internalType": "bool", "name": "isFoul", "type": "bool" },
+        { "indexed": false, "internalType": "uint256", "name": "shotBlock", "type": "uint256" },
+        { "indexed": false, "internalType": "uint64", "name": "signalBlock", "type": "uint64" },
+        { "indexed": false, "internalType": "uint8", "name": "winsA", "type": "uint8" },
+        { "indexed": false, "internalType": "uint8", "name": "winsB", "type": "uint8" }
+      ],
+      "name": "RoundResolved",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": true, "internalType": "uint256", "name": "duelId", "type": "uint256" },
+        { "indexed": false, "internalType": "uint8", "name": "roundNumber", "type": "uint8" },
+        { "indexed": false, "internalType": "uint64", "name": "signalBlock", "type": "uint64" },
+        { "indexed": true, "internalType": "address", "name": "startedBy", "type": "address" }
+      ],
+      "name": "RoundStarted",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": true, "internalType": "uint256", "name": "duelId", "type": "uint256" },
+        { "indexed": false, "internalType": "uint8", "name": "roundNumber", "type": "uint8" },
+        { "indexed": true, "internalType": "address", "name": "voidedBy", "type": "address" }
+      ],
+      "name": "RoundVoided",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": true, "internalType": "uint256", "name": "seasonId", "type": "uint256" },
+        { "indexed": false, "internalType": "address[3]", "name": "winners", "type": "address[3]" },
+        { "indexed": false, "internalType": "uint256[3]", "name": "payouts", "type": "uint256[3]" }
+      ],
+      "name": "SeasonDistributed",
+      "type": "event"
+    },
+    { "inputs": [], "name": "ABANDON_TIMEOUT", "outputs": [{ "internalType": "uint64", "name": "", "type": "uint64" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "BPS_DENOMINATOR", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "DELAY_RANGE_BLOCKS", "outputs": [{ "internalType": "uint64", "name": "", "type": "uint64" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "ENTRY_FEE", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "FIRST_PLACE_BPS", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "MAX_PROTOCOL_FEE_BPS", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "MIN_DELAY_BLOCKS", "outputs": [{ "internalType": "uint64", "name": "", "type": "uint64" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "READY_TIMEOUT", "outputs": [{ "internalType": "uint64", "name": "", "type": "uint64" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "ROUND_TIMEOUT_BLOCKS", "outputs": [{ "internalType": "uint64", "name": "", "type": "uint64" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "SEASON_DURATION", "outputs": [{ "internalType": "uint64", "name": "", "type": "uint64" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "SECOND_PLACE_BPS", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "THIRD_PLACE_BPS", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "TROPHY_COOLDOWN", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "TROPHY_LOSS", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "TROPHY_WIN", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "TWO_PLAYER_FIRST_BPS", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "WINS_TO_FINISH", "outputs": [{ "internalType": "uint8", "name": "", "type": "uint8" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [{ "internalType": "address", "name": "", "type": "address" }], "name": "allTimeTrophies", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [{ "internalType": "address", "name": "", "type": "address" }], "name": "allTimeWins", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [{ "internalType": "uint256", "name": "id", "type": "uint256" }], "name": "cancelDuel", "outputs": [], "stateMutability": "nonpayable", "type": "function" },
+    { "inputs": [{ "internalType": "uint256", "name": "id", "type": "uint256" }], "name": "claimAbandoned", "outputs": [], "stateMutability": "nonpayable", "type": "function" },
+    { "inputs": [], "name": "createDuel", "outputs": [{ "internalType": "uint256", "name": "id", "type": "uint256" }], "stateMutability": "payable", "type": "function" },
+    { "inputs": [], "name": "currentSeason", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "distributeSeasonRewards", "outputs": [], "stateMutability": "nonpayable", "type": "function" },
+    {
+      "inputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }],
+      "name": "duels",
+      "outputs": [
+        { "internalType": "address", "name": "playerA", "type": "address" },
+        { "internalType": "address", "name": "playerB", "type": "address" },
+        { "internalType": "uint8", "name": "winsA", "type": "uint8" },
+        { "internalType": "uint8", "name": "winsB", "type": "uint8" },
+        { "internalType": "uint8", "name": "roundNumber", "type": "uint8" },
+        { "internalType": "uint64", "name": "signalBlock", "type": "uint64" },
+        { "internalType": "uint64", "name": "lastActionAt", "type": "uint64" },
+        { "internalType": "enum FlashDuel.DuelStatus", "name": "status", "type": "uint8" },
+        { "internalType": "uint256", "name": "season", "type": "uint256" },
+        { "internalType": "uint256", "name": "entryFee", "type": "uint256" },
+        { "internalType": "bool", "name": "readyA", "type": "bool" },
+        { "internalType": "bool", "name": "readyB", "type": "bool" }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    { "inputs": [], "name": "getCurrentSeasonPlayers", "outputs": [{ "internalType": "address[]", "name": "", "type": "address[]" }], "stateMutability": "view", "type": "function" },
+    {
+      "inputs": [
+        { "internalType": "address", "name": "a", "type": "address" },
+        { "internalType": "address", "name": "b", "type": "address" }
+      ],
+      "name": "getPairHash",
+      "outputs": [{ "internalType": "bytes32", "name": "", "type": "bytes32" }],
+      "stateMutability": "pure",
+      "type": "function"
+    },
+    { "inputs": [], "name": "getPlayers", "outputs": [{ "internalType": "address[]", "name": "", "type": "address[]" }], "stateMutability": "view", "type": "function" },
+    {
+      "inputs": [{ "internalType": "uint256", "name": "season", "type": "uint256" }],
+      "name": "getTop3ForSeason",
+      "outputs": [
+        { "internalType": "address", "name": "first", "type": "address" },
+        { "internalType": "address", "name": "second", "type": "address" },
+        { "internalType": "address", "name": "third", "type": "address" }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    { "inputs": [{ "internalType": "uint256", "name": "id", "type": "uint256" }], "name": "joinDuel", "outputs": [], "stateMutability": "payable", "type": "function" },
+    { "inputs": [{ "internalType": "bytes32", "name": "", "type": "bytes32" }], "name": "lastTrophyMatch", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "nextDuelId", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "owner", "outputs": [{ "internalType": "address", "name": "", "type": "address" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "name": "players", "outputs": [{ "internalType": "address", "name": "", "type": "address" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "protocolFeeBps", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [], "name": "protocolTreasury", "outputs": [{ "internalType": "address", "name": "", "type": "address" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [{ "internalType": "uint256", "name": "id", "type": "uint256" }], "name": "resolveReadyTimeout", "outputs": [], "stateMutability": "nonpayable", "type": "function" },
+    { "inputs": [], "name": "seasonEndTime", "outputs": [{ "internalType": "uint64", "name": "", "type": "uint64" }], "stateMutability": "view", "type": "function" },
+    {
+      "inputs": [
+        { "internalType": "uint256", "name": "", "type": "uint256" },
+        { "internalType": "uint256", "name": "", "type": "uint256" }
+      ],
+      "name": "seasonPlayers",
+      "outputs": [{ "internalType": "address", "name": "", "type": "address" }],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    { "inputs": [], "name": "seasonStartTime", "outputs": [{ "internalType": "uint64", "name": "", "type": "uint64" }], "stateMutability": "view", "type": "function" },
+    {
+      "inputs": [
+        { "internalType": "uint256", "name": "", "type": "uint256" },
+        { "internalType": "address", "name": "", "type": "address" }
+      ],
+      "name": "seasonTrophies",
+      "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    { "inputs": [{ "internalType": "uint256", "name": "newFeeBps", "type": "uint256" }], "name": "setProtocolFeeBps", "outputs": [], "stateMutability": "nonpayable", "type": "function" },
+    { "inputs": [{ "internalType": "address", "name": "newTreasury", "type": "address" }], "name": "setProtocolTreasury", "outputs": [], "stateMutability": "nonpayable", "type": "function" },
+    { "inputs": [{ "internalType": "uint256", "name": "id", "type": "uint256" }], "name": "shoot", "outputs": [], "stateMutability": "nonpayable", "type": "function" },
+    { "inputs": [{ "internalType": "uint256", "name": "id", "type": "uint256" }], "name": "startRound", "outputs": [], "stateMutability": "nonpayable", "type": "function" },
+    { "inputs": [{ "internalType": "address", "name": "player", "type": "address" }], "name": "trophies", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+    { "inputs": [{ "internalType": "uint256", "name": "id", "type": "uint256" }], "name": "voidRound", "outputs": [], "stateMutability": "nonpayable", "type": "function" },
+    { "inputs": [], "name": "weeklyPrizePool", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" }
+  ]
+}

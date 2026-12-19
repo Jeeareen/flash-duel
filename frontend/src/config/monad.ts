@@ -1,5 +1,5 @@
 import { defineChain, fallback, http, type Abi, type Address } from "viem";
-import deployment from "../../../deployments/monadTestnet.json";
+import deployment from "./monadTestnet.json";
 
 export const MONAD_RPC_URLS = [
   "https://rpc-testnet.monadinfra.com",

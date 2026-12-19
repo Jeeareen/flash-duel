@@ -54,7 +54,17 @@ async function main() {
     deployedAt: new Date().toISOString(),
     abi: artifact.abi,
   };
-  fs.writeFileSync(outPath, JSON.stringify(deploymentInfo, null, 2) + "\n", "utf8");
+  const serialized = JSON.stringify(deploymentInfo, null, 2) + "\n";
+  fs.writeFileSync(outPath, serialized, "utf8");
+  const frontendDeploymentPath = path.join(
+    __dirname,
+    "..",
+    "frontend",
+    "src",
+    "config",
+    `${hre.network.name}.json`
+  );
+  fs.writeFileSync(frontendDeploymentPath, serialized, "utf8");
 
   console.log("\nFlashDuel deployed!");
   console.log(`Address:         ${flashDuel.address}`);
