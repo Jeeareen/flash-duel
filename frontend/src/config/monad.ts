@@ -15,9 +15,9 @@ export function createMonadTransport() {
   return fallback(
     MONAD_RPC_URLS.map((url) =>
       http(url, {
-        retryCount: 2,
-        retryDelay: 250,
-        timeout: 8_000,
+        retryCount: 1,
+        retryDelay: 200,
+        timeout: 3_500,
       })
     ),
     { rank: false }
@@ -57,7 +57,8 @@ export const GAS_LIMITS = {
   createDuel: 195_000n,
   cancelDuel: 65_000n,
   joinDuel: 180_000n,
-  startRound: 65_000n,
+  startRound: 140_000n,
+  resolveReadyTimeout: 150_000n,
   shoot: 185_000n,
   voidRound: 60_000n,
   claimAbandoned: 145_000n,
@@ -68,6 +69,7 @@ export const ENTRY_FEE_WEI = 50_000_000_000_000_000n;    // 0.05 MON per player
 export const FUND_AMOUNT_WEI = 250_000_000_000_000_000n; // 0.25 MON quick-fund amount
 
 export const ROUND_TIMEOUT_BLOCKS = 40n;
+export const READY_TIMEOUT_SECONDS = 20n;
 export const ABANDON_TIMEOUT_SECONDS = 60n;
 
 export function explorerTxUrl(hash: string): string {

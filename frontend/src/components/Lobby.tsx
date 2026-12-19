@@ -10,6 +10,7 @@ import type { DuelView, LeaderboardEntry } from "../hooks/useFlashDuel";
 import { Icon } from "./Icons";
 
 const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
+const PAGE_SIZE = 10;
 
 const mutedButton =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-md px-3 text-sm font-semibold text-dust hover:bg-[#ffffff0d] hover:text-cream disabled:opacity-45 disabled:cursor-not-allowed";
@@ -18,14 +19,23 @@ const primaryButton =
 const panel = "rounded-xl border border-line bg-surface";
 const eyebrow = "text-sm font-semibold tracking-[.16em] uppercase";
 
+function getNextSunday2359Sec(nowSec: number): number {
+  const mondayEpochOffset = 4 * 86400; // Jan 5, 1970 00:00 UTC (Monday)
+  const sunday2359Offset = 7 * 86400 - 60; // Sunday 23:59:00 UTC
+  const weekStart = nowSec - ((nowSec - mondayEpochOffset) % (7 * 86400));
+  let target = weekStart + sunday2359Offset;
+  if (target <= nowSec) target += 7 * 86400;
+  return target;
+}
+
 function formatCountdown(targetSec: number, nowSec: number): string {
-  if (!targetSec || targetSec <= nowSec) return "Ready for distribution";
-  const diff = targetSec - nowSec;
+  const effectiveTarget = targetSec > 0 ? targetSec : getNextSunday2359Sec(nowSec);
+  if (effectiveTarget <= nowSec) return "0d 0h 0m";
+  const diff = effectiveTarget - nowSec;
   const days = Math.floor(diff / 86400);
   const hours = Math.floor((diff % 86400) / 3600);
   const mins = Math.floor((diff % 3600) / 60);
-  const secs = diff % 60;
-  return `${days}d ${hours}h ${mins}m ${secs}s`;
+  return `${days}d ${hours}h ${mins}m`;
 }
 
 interface LobbyProps {
@@ -68,6 +78,19 @@ export function Lobby({
   const [howTo, setHowTo] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const [duelPage, setDuelPage] = useState(1);
+  const [leaderPage, setLeaderPage] = useState(1);
+
+  const totalDuelPages = Math.max(1, Math.ceil(duels.length / PAGE_SIZE));
+  const safeDuelPage = Math.min(duelPage, totalDuelPages);
+  const pagedDuels = duels.slice((safeDuelPage - 1) * PAGE_SIZE, safeDuelPage * PAGE_SIZE);
+
+  const totalLeaderPages = Math.max(1, Math.ceil(leaderboard.length / PAGE_SIZE));
+  const safeLeaderPage = Math.min(leaderPage, totalLeaderPages);
+  const pagedLeaderboard = leaderboard.slice(
+    (safeLeaderPage - 1) * PAGE_SIZE,
+    safeLeaderPage * PAGE_SIZE
+  );
 
   useEffect(() => {
     const t = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
@@ -78,9 +101,14 @@ export function Lobby({
   const hasEnoughForEntry = myBalance >= ENTRY_FEE_WEI;
 
   const poolNum = Number(formatEther(weeklyPrizePool));
-  const payout1st = (poolNum * 0.5).toFixed(4);
-  const payout2nd = (poolNum * 0.3).toFixed(4);
-  const payout3rd = (poolNum * 0.2).toFixed(4);
+  const isTwoPlayerSplit = leaderboard.length === 2;
+  const isOnePlayerSplit = leaderboard.length === 1;
+  const pct1 = isOnePlayerSplit ? 100 : isTwoPlayerSplit ? 65 : 50;
+  const pct2 = isOnePlayerSplit ? 0 : isTwoPlayerSplit ? 35 : 30;
+  const pct3 = isOnePlayerSplit || isTwoPlayerSplit ? 0 : 20;
+  const payout1st = ((poolNum * pct1) / 100).toFixed(4);
+  const payout2nd = ((poolNum * pct2) / 100).toFixed(4);
+  const payout3rd = ((poolNum * pct3) / 100).toFixed(4);
 
   return (
     <>
@@ -99,31 +127,36 @@ export function Lobby({
                 {poolNum.toFixed(4)} MON
               </span>
               <span className="font-mono text-xs text-lilac">
-                Ends in: <strong className="text-cream">{formatCountdown(seasonEndTime, nowSec)}</strong>
+                Ends Sun 23:59 UTC ·{" "}
+                <strong className="text-cream">{formatCountdown(seasonEndTime, nowSec)}</strong>
               </span>
             </div>
           </div>
 
           {/* Top 3 Reward Split */}
-          <div className="grid grid-cols-3 gap-2 sm:gap-3">
+          <div className={`grid gap-2 sm:gap-3 ${isTwoPlayerSplit ? "grid-cols-2" : "grid-cols-3"}`}>
             <div className="rounded-lg border border-gold/50 bg-[#191410d9] px-3 py-2 text-center">
-              <div className="text-[11px] font-bold text-gold">🥇 1st · 50%</div>
+              <div className="text-[11px] font-bold text-gold">🥇 1st · {pct1}%</div>
               <div className="mt-0.5 font-mono text-xs font-semibold text-cream">
                 {payout1st} MON
               </div>
             </div>
-            <div className="rounded-lg border border-line bg-[#191410d9] px-3 py-2 text-center">
-              <div className="text-[11px] font-bold text-cream">🥈 2nd · 30%</div>
-              <div className="mt-0.5 font-mono text-xs font-semibold text-dust">
-                {payout2nd} MON
+            {pct2 > 0 && (
+              <div className="rounded-lg border border-line bg-[#191410d9] px-3 py-2 text-center">
+                <div className="text-[11px] font-bold text-cream">🥈 2nd · {pct2}%</div>
+                <div className="mt-0.5 font-mono text-xs font-semibold text-dust">
+                  {payout2nd} MON
+                </div>
               </div>
-            </div>
-            <div className="rounded-lg border border-line bg-[#191410d9] px-3 py-2 text-center">
-              <div className="text-[11px] font-bold text-dust">🥉 3rd · 20%</div>
-              <div className="mt-0.5 font-mono text-xs font-semibold text-dust">
-                {payout3rd} MON
+            )}
+            {pct3 > 0 && (
+              <div className="rounded-lg border border-line bg-[#191410d9] px-3 py-2 text-center">
+                <div className="text-[11px] font-bold text-dust">🥉 3rd · {pct3}%</div>
+                <div className="mt-0.5 font-mono text-xs font-semibold text-dust">
+                  {payout3rd} MON
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
 
@@ -180,7 +213,7 @@ export function Lobby({
           <p className="mt-4 max-w-[430px] text-base leading-relaxed text-dust">
             One opponent. Best of 3. Pay{" "}
             <span className="font-mono text-cream">0.05 MON</span> (+ network gas) to duel for{" "}
-            <strong className="text-gold">+50 Season Rank</strong>.{" "}
+            <strong className="text-gold">+30 Season Rank</strong>.{" "}
             <strong className="text-cream">90%</strong> of every entry goes directly into the Weekly
             Top-3 Prize Pool.
           </p>
@@ -250,7 +283,7 @@ export function Lobby({
           </li>
           <li>
             Win <strong className="text-cream">2 rounds</strong> to earn{" "}
-            <strong className="text-gold">+50 Season Rank</strong>. Top 3 at Season End split the
+            <strong className="text-gold">+30 Season Rank</strong>. Top 3 at Season End split the
             Weekly MON Prize Pool <strong className="text-cream">50% / 30% / 20%</strong>.
           </li>
         </ol>
@@ -282,7 +315,7 @@ export function Lobby({
             </p>
           ) : (
             <ul className="divide-y divide-line border-t border-line sm:border-t-0">
-              {duels.map((d) => {
+              {pagedDuels.map((d) => {
                 const isCreator = d.playerA.toLowerCase() === meLower;
                 const isPlayerB = d.playerB.toLowerCase() === meLower;
                 const isParticipant = isCreator || isPlayerB;
@@ -304,11 +337,15 @@ export function Lobby({
                 } else if (d.status === 2) {
                   statusText = `Active · ${d.winsA}–${d.winsB}`;
                 } else if (d.status === 4) {
-                  const winnerIsA = d.winsA >= 2;
-                  const iWon = (winnerIsA && isCreator) || (!winnerIsA && isPlayerB);
-                  statusText = isParticipant
-                    ? `${iWon ? "Won" : "Lost"} · ${d.winsA}–${d.winsB}`
-                    : `Finished · ${d.winsA}–${d.winsB}`;
+                  if (d.winsA < 2 && d.winsB < 2) {
+                    statusText = "No winner (20s timeout)";
+                  } else {
+                    const winnerIsA = d.winsA >= 2;
+                    const iWon = (winnerIsA && isCreator) || (!winnerIsA && isPlayerB);
+                    statusText = isParticipant
+                      ? `${iWon ? "Won" : "Lost"} · ${d.winsA}–${d.winsB}`
+                      : `Finished · ${d.winsA}–${d.winsB}`;
+                  }
                 }
 
                 return (
@@ -394,6 +431,30 @@ export function Lobby({
               })}
             </ul>
           )}
+
+          {totalDuelPages > 1 && (
+            <div className="flex items-center justify-between border-t border-line px-5 py-2.5 text-xs text-dust">
+              <button
+                type="button"
+                disabled={safeDuelPage <= 1}
+                className="inline-flex min-h-8 items-center gap-1 font-semibold text-gold hover:text-cream disabled:opacity-35"
+                onClick={() => setDuelPage((p) => Math.max(1, p - 1))}
+              >
+                <Icon name="left" size={14} /> Prev
+              </button>
+              <span className="font-mono">
+                Page {safeDuelPage} / {totalDuelPages}
+              </span>
+              <button
+                type="button"
+                disabled={safeDuelPage >= totalDuelPages}
+                className="inline-flex min-h-8 items-center gap-1 font-semibold text-gold hover:text-cream disabled:opacity-35"
+                onClick={() => setDuelPage((p) => Math.min(totalDuelPages, p + 1))}
+              >
+                Next <Icon name="right" size={14} />
+              </button>
+            </div>
+          )}
         </section>
 
         {/* Weekly Season Leaderboard (Top 3 Win Prize Pool) */}
@@ -405,7 +466,10 @@ export function Lobby({
             </h2>
           </div>
           <p className="px-5 pt-1 pb-4 text-sm text-dust">
-            Win +50 · Loss −20 · Top 3 split Weekly Pool (50/30/20%)
+            Win +30 · Loss −20 ·{" "}
+            {isTwoPlayerSplit
+              ? "2-player split: 65% / 35%"
+              : "Top 3 split Weekly Pool (50/30/20%)"}
           </p>
 
           {leaderboard.length === 0 ? (
@@ -428,22 +492,37 @@ export function Lobby({
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {leaderboard.map((entry, idx) => {
-                  const league = getLeague(entry.trophies);
+                {pagedLeaderboard.map((entry, idx) => {
+                  const globalIdx = (safeLeaderPage - 1) * PAGE_SIZE + idx;
                   const isMe = entry.address.toLowerCase() === meLower;
+                  const share =
+                    globalIdx === 0
+                      ? pct1 / 100
+                      : globalIdx === 1
+                        ? pct2 / 100
+                        : globalIdx === 2
+                          ? pct3 / 100
+                          : 0;
                   const medal =
-                    entry.trophies > 0
-                      ? idx === 0
-                        ? "🥇 50%"
-                        : idx === 1
-                          ? "🥈 30%"
-                          : idx === 2
-                            ? "🥉 20%"
-                            : `${idx + 1}`
-                      : `${idx + 1}`;
+                    globalIdx === 0
+                      ? "🥇"
+                      : globalIdx === 1
+                        ? "🥈"
+                        : globalIdx === 2
+                          ? "🥉"
+                          : `${globalIdx + 1}`;
+                  const rankTier =
+                    globalIdx === 0
+                      ? { label: "Gold", color: "text-gold" }
+                      : globalIdx === 1
+                        ? { label: "Silver", color: "text-cream" }
+                        : globalIdx === 2
+                          ? { label: "Bronze", color: "text-[#d4956a]" }
+                          : { label: `#${globalIdx + 1}`, color: "text-dust" };
+                  const projectedMon = share > 0 ? (poolNum * share).toFixed(4) : null;
                   return (
                     <tr key={entry.address} className={isMe ? "bg-[#e7b9770f]" : ""}>
-                      <td className="py-3 pl-5 whitespace-nowrap text-xs font-semibold text-gold">
+                      <td className="py-3 pl-5 whitespace-nowrap text-sm font-semibold text-gold">
                         {medal}
                       </td>
                       <td className="px-2">
@@ -456,18 +535,48 @@ export function Lobby({
                           {shortAddr(entry.address)}
                         </a>
                         <span className="text-xs text-dust">
-                          {isMe ? `You · ${league.name}` : league.name} · All-time:{" "}
+                          {isMe ? "You · " : ""}
+                          <strong className={rankTier.color}>{rankTier.label}</strong> · All-time:{" "}
                           {entry.allTimeTrophies}
                         </span>
                       </td>
-                      <td className="pr-5 text-right font-mono font-semibold text-gold">
-                        {entry.trophies}
+                      <td className="pr-5 text-right font-mono">
+                        <span className="block font-semibold text-gold">{entry.trophies}</span>
+                        {projectedMon !== null && (
+                          <span className="text-xs font-semibold text-emerald-ink">
+                            +{projectedMon} MON
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
+          )}
+
+          {totalLeaderPages > 1 && (
+            <div className="flex items-center justify-between border-t border-line px-5 py-2.5 text-xs text-dust">
+              <button
+                type="button"
+                disabled={safeLeaderPage <= 1}
+                className="inline-flex min-h-8 items-center gap-1 font-semibold text-gold hover:text-cream disabled:opacity-35"
+                onClick={() => setLeaderPage((p) => Math.max(1, p - 1))}
+              >
+                <Icon name="left" size={14} /> Prev
+              </button>
+              <span className="font-mono">
+                Page {safeLeaderPage} / {totalLeaderPages}
+              </span>
+              <button
+                type="button"
+                disabled={safeLeaderPage >= totalLeaderPages}
+                className="inline-flex min-h-8 items-center gap-1 font-semibold text-gold hover:text-cream disabled:opacity-35"
+                onClick={() => setLeaderPage((p) => Math.min(totalLeaderPages, p + 1))}
+              >
+                Next <Icon name="right" size={14} />
+              </button>
+            </div>
           )}
         </section>
       </div>

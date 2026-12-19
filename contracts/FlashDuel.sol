@@ -20,18 +20,22 @@ contract FlashDuel is ReentrancyGuard {
     uint256 public constant MAX_PROTOCOL_FEE_BPS = 2000; // max 20%
     uint256 public constant BPS_DENOMINATOR = 10_000;
 
-    uint256 public constant FIRST_PLACE_BPS = 5000;  // 50%
-    uint256 public constant SECOND_PLACE_BPS = 3000; // 30%
-    uint256 public constant THIRD_PLACE_BPS = 2000;  // 20%
+    uint256 public constant FIRST_PLACE_BPS = 5000;     // 50% (3+ players)
+    uint256 public constant SECOND_PLACE_BPS = 3000;    // 30% (3+ players)
+    uint256 public constant THIRD_PLACE_BPS = 2000;     // 20% (3+ players)
+    uint256 public constant TWO_PLAYER_FIRST_BPS = 6500; // 65% (2 players; 2nd gets 35%)
 
     uint64 public constant SEASON_DURATION = 7 days;
+    uint256 private constant MONDAY_EPOCH_OFFSET = 4 days;     // Jan 5, 1970 00:00 UTC (Monday)
+    uint256 private constant SUNDAY_2359_OFFSET = 7 days - 60; // Sunday 23:59:00 UTC
 
-    uint64 public constant MIN_DELAY_BLOCKS = 8;
-    uint64 public constant DELAY_RANGE_BLOCKS = 12;
+    uint64 public constant MIN_DELAY_BLOCKS = 14;
+    uint64 public constant DELAY_RANGE_BLOCKS = 16;
     uint64 public constant ROUND_TIMEOUT_BLOCKS = 40;
+    uint64 public constant READY_TIMEOUT = 20;   // seconds for both players to ready up
     uint64 public constant ABANDON_TIMEOUT = 60; // seconds
 
-    uint256 public constant TROPHY_WIN = 50;
+    uint256 public constant TROPHY_WIN = 30;
     uint256 public constant TROPHY_LOSS = 20;
     uint256 public constant TROPHY_COOLDOWN = 60; // seconds
     uint8 public constant WINS_TO_FINISH = 2;
@@ -81,6 +85,8 @@ contract FlashDuel is ReentrancyGuard {
         DuelStatus status;
         uint256 season;
         uint256 entryFee;
+        bool readyA;
+        bool readyB;
     }
 
     uint256 public nextDuelId = 1;
@@ -104,6 +110,9 @@ contract FlashDuel is ReentrancyGuard {
     error CannotJoinOwnDuel();
     error NotDuelPlayer();
     error RoundAlreadyActive();
+    error AlreadyReady();
+    error ReadyTimeoutExpired();
+    error ReadyTimeoutNotReached();
     error NoActiveRound();
     error RoundTimedOut();
     error RoundNotTimedOut();
@@ -125,6 +134,8 @@ contract FlashDuel is ReentrancyGuard {
         uint256 treasuryFee,
         uint256 newWeeklyPrizePool
     );
+    event PlayerReady(uint256 indexed duelId, uint8 nextRound, address indexed player, bool readyA, bool readyB);
+    event DuelForfeitedBoth(uint256 indexed duelId, uint256 season);
     event RoundStarted(uint256 indexed duelId, uint8 roundNumber, uint64 signalBlock, address indexed startedBy);
     event RoundResolved(
         uint256 indexed duelId,
@@ -165,7 +176,7 @@ contract FlashDuel is ReentrancyGuard {
         owner = msg.sender;
         protocolTreasury = _protocolTreasury;
         seasonStartTime = uint64(block.timestamp);
-        seasonEndTime = uint64(block.timestamp) + SEASON_DURATION;
+        seasonEndTime = _nextSunday2359(block.timestamp);
     }
 
     // -------------------------------------------------------------------------
@@ -205,7 +216,9 @@ contract FlashDuel is ReentrancyGuard {
             lastActionAt: uint64(block.timestamp),
             status: DuelStatus.Open,
             season: season,
-            entryFee: ENTRY_FEE
+            entryFee: ENTRY_FEE,
+            readyA: false,
+            readyB: false
         });
 
         _registerPlayer(msg.sender, season);
@@ -262,33 +275,82 @@ contract FlashDuel is ReentrancyGuard {
         }
     }
 
-    /// @notice Start a round by picking a pseudo-random signalBlock ahead of current block.
+    /// @notice Mark caller as Ready for the next round (20s window for both players).
+    ///         Once BOTH players give ready, the round immediately starts and picks signalBlock.
     function startRound(uint256 id) external {
         Duel storage duel = duels[id];
 
         if (duel.status != DuelStatus.Active) revert DuelNotActive();
         if (!_isPlayer(duel, msg.sender)) revert NotDuelPlayer();
         if (duel.signalBlock != 0) revert RoundAlreadyActive();
+        if (block.timestamp > uint256(duel.lastActionAt) + READY_TIMEOUT) {
+            revert ReadyTimeoutExpired();
+        }
 
-        duel.roundNumber += 1;
-        uint256 pseudoRandom = uint256(
-            keccak256(
-                abi.encodePacked(
-                    block.prevrandao,
-                    blockhash(block.number - 1),
-                    block.timestamp,
-                    id,
-                    duel.roundNumber
+        if (msg.sender == duel.playerA) {
+            if (duel.readyA) revert AlreadyReady();
+            duel.readyA = true;
+        } else {
+            if (duel.readyB) revert AlreadyReady();
+            duel.readyB = true;
+        }
+
+        emit PlayerReady(id, duel.roundNumber + 1, msg.sender, duel.readyA, duel.readyB);
+
+        // Start round as soon as BOTH players have given ready
+        if (duel.readyA && duel.readyB) {
+            duel.readyA = false;
+            duel.readyB = false;
+            duel.roundNumber += 1;
+
+            uint256 pseudoRandom = uint256(
+                keccak256(
+                    abi.encodePacked(
+                        block.prevrandao,
+                        blockhash(block.number - 1),
+                        block.timestamp,
+                        id,
+                        duel.roundNumber
+                    )
                 )
-            )
-        );
-        uint64 delay = MIN_DELAY_BLOCKS + uint64(pseudoRandom % DELAY_RANGE_BLOCKS);
-        uint64 sigBlock = uint64(block.number) + delay;
+            );
+            uint64 delay = MIN_DELAY_BLOCKS + uint64(pseudoRandom % DELAY_RANGE_BLOCKS);
+            uint64 sigBlock = uint64(block.number) + delay;
 
-        duel.signalBlock = sigBlock;
-        duel.lastActionAt = uint64(block.timestamp);
+            duel.signalBlock = sigBlock;
+            duel.lastActionAt = uint64(block.timestamp);
 
-        emit RoundStarted(id, duel.roundNumber, sigBlock, msg.sender);
+            emit RoundStarted(id, duel.roundNumber, sigBlock, msg.sender);
+        }
+    }
+
+    /// @notice Resolve a missed 20-second Ready window:
+    ///         - If one player gave ready and the other didn't -> ready player wins.
+    ///         - If NEITHER player gave ready -> neither wins, NO refund (entry stays in weeklyPrizePool).
+    function resolveReadyTimeout(uint256 id) external nonReentrant {
+        Duel storage duel = duels[id];
+
+        if (duel.status != DuelStatus.Active) revert DuelNotActive();
+        if (duel.signalBlock != 0) revert RoundAlreadyActive();
+        if (block.timestamp <= uint256(duel.lastActionAt) + READY_TIMEOUT) {
+            revert ReadyTimeoutNotReached();
+        }
+
+        bool aReady = duel.readyA;
+        bool bReady = duel.readyB;
+        duel.readyA = false;
+        duel.readyB = false;
+
+        if (aReady && !bReady) {
+            _settleDuel(id, duel, duel.playerA, duel.playerB);
+        } else if (bReady && !aReady) {
+            _settleDuel(id, duel, duel.playerB, duel.playerA);
+        } else {
+            // Neither player gave ready -> no winner, no trophies, NO refund
+            duel.status = DuelStatus.Finished;
+            duel.lastActionAt = uint64(block.timestamp);
+            emit DuelForfeitedBoth(id, duel.season);
+        }
     }
 
     /// @notice Fire a shot. Before signalBlock = foul (opponent wins round); at/after = valid shot.
@@ -308,6 +370,8 @@ contract FlashDuel is ReentrancyGuard {
         address roundWinner = isFoul ? opponent : msg.sender;
 
         duel.signalBlock = 0;
+        duel.readyA = false;
+        duel.readyB = false;
         duel.lastActionAt = uint64(block.timestamp);
 
         if (roundWinner == duel.playerA) {
@@ -346,6 +410,8 @@ contract FlashDuel is ReentrancyGuard {
         }
 
         duel.signalBlock = 0;
+        duel.readyA = false;
+        duel.readyB = false;
         duel.lastActionAt = uint64(block.timestamp);
 
         emit RoundVoided(id, duel.roundNumber, msg.sender);
@@ -382,9 +448,23 @@ contract FlashDuel is ReentrancyGuard {
         (address first, address second, address third) = getTop3ForSeason(endedSeason);
 
         uint256 pool = weeklyPrizePool;
-        uint256 p1 = first != address(0) ? (pool * FIRST_PLACE_BPS) / BPS_DENOMINATOR : 0;
-        uint256 p2 = second != address(0) ? (pool * SECOND_PLACE_BPS) / BPS_DENOMINATOR : 0;
-        uint256 p3 = third != address(0) ? (pool - p1 - p2) : 0;
+        uint256 p1;
+        uint256 p2;
+        uint256 p3;
+
+        if (third != address(0)) {
+            // 3+ players: 50% / 30% / 20%
+            p1 = (pool * FIRST_PLACE_BPS) / BPS_DENOMINATOR;
+            p2 = (pool * SECOND_PLACE_BPS) / BPS_DENOMINATOR;
+            p3 = pool - p1 - p2;
+        } else if (second != address(0)) {
+            // 2 players: 65% / 35% (even if 2nd has 0 points)
+            p1 = (pool * TWO_PLAYER_FIRST_BPS) / BPS_DENOMINATOR;
+            p2 = pool - p1;
+        } else if (first != address(0)) {
+            // 1 player: 100%
+            p1 = pool;
+        }
 
         uint256 totalDistributed = p1 + p2 + p3;
         uint256 carriedOver = pool - totalDistributed;
@@ -393,7 +473,7 @@ contract FlashDuel is ReentrancyGuard {
         weeklyPrizePool = carriedOver;
         currentSeason = endedSeason + 1;
         seasonStartTime = uint64(block.timestamp);
-        seasonEndTime = uint64(block.timestamp) + SEASON_DURATION;
+        seasonEndTime = _nextSunday2359(block.timestamp);
 
         address[3] memory winners = [first, second, third];
         uint256[3] memory payouts = [p1, p2, p3];
@@ -430,7 +510,7 @@ contract FlashDuel is ReentrancyGuard {
         return seasonPlayers[currentSeason];
     }
 
-    /// @notice Compute the Top 3 ranked players with > 0 seasonal trophies for `season`.
+    /// @notice Compute the Top 3 ranked players for `season` (including 0-point participants).
     function getTop3ForSeason(uint256 season)
         public
         view
@@ -444,21 +524,20 @@ contract FlashDuel is ReentrancyGuard {
         for (uint256 i = 0; i < list.length; i++) {
             address p = list[i];
             uint256 score = seasonTrophies[season][p];
-            if (score == 0) continue;
 
-            if (score > s1) {
+            if (first == address(0) || score > s1) {
                 s3 = s2;
                 third = second;
                 s2 = s1;
                 second = first;
                 s1 = score;
                 first = p;
-            } else if (score > s2) {
+            } else if (second == address(0) || score > s2) {
                 s3 = s2;
                 third = second;
                 s2 = score;
                 second = p;
-            } else if (score > s3) {
+            } else if (third == address(0) || score > s3) {
                 s3 = score;
                 third = p;
             }
@@ -468,6 +547,15 @@ contract FlashDuel is ReentrancyGuard {
     // -------------------------------------------------------------------------
     // Internal Helpers
     // -------------------------------------------------------------------------
+
+    function _nextSunday2359(uint256 ts) internal pure returns (uint64) {
+        uint256 weekStart = ts - ((ts - MONDAY_EPOCH_OFFSET) % 7 days);
+        uint256 target = weekStart + SUNDAY_2359_OFFSET;
+        if (target <= ts) {
+            target += 7 days;
+        }
+        return uint64(target);
+    }
 
     function _isPlayer(Duel storage duel, address account) internal view returns (bool) {
         return account == duel.playerA || account == duel.playerB;
@@ -488,6 +576,8 @@ contract FlashDuel is ReentrancyGuard {
     function _settleDuel(uint256 id, Duel storage duel, address winner, address loser) internal {
         duel.status = DuelStatus.Finished;
         duel.signalBlock = 0;
+        duel.readyA = false;
+        duel.readyB = false;
         duel.lastActionAt = uint64(block.timestamp);
 
         allTimeWins[winner] += 1;
@@ -502,7 +592,7 @@ contract FlashDuel is ReentrancyGuard {
             _registerPlayer(winner, season);
             _registerPlayer(loser, season);
             seasonTrophies[season][winner] += TROPHY_WIN;
-            seasonTrophies[season][loser] = seasonTrophies[season][loser] > TROPHY_LOSS
+            seasonTrophies[season][loser] = seasonTrophies[season][loser] >= TROPHY_LOSS
                 ? seasonTrophies[season][loser] - TROPHY_LOSS
                 : 0;
             allTimeTrophies[winner] += TROPHY_WIN;

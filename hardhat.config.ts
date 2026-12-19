@@ -16,7 +16,7 @@ const config: HardhatUserConfig = {
   },
   networks: {
     monadTestnet: {
-      url: process.env.MONAD_RPC_URL || "https://testnet-rpc.monad.xyz",
+      url: process.env.MONAD_RPC_URL || "https://rpc.ankr.com/monad_testnet",
       chainId: 10143,
       accounts: DEPLOYER_PRIVATE_KEY ? [DEPLOYER_PRIVATE_KEY] : [],
     },

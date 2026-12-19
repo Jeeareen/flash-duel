@@ -29,6 +29,7 @@ describe("FlashDuel (Ranked Season + 90/10 Weekly Prize Pool)", function () {
 
     for (let r = 0; r < 2; r++) {
       await flashDuel.write.startRound([duelId], { account: creator.account });
+      await flashDuel.write.startRound([duelId], { account: joiner.account });
       const duel = await flashDuel.read.duels([duelId]);
       const cur = await publicClient.getBlockNumber();
       if (cur < duel[5]) {
@@ -55,6 +56,7 @@ describe("FlashDuel (Ranked Season + 90/10 Weekly Prize Pool)", function () {
     // Play 2 valid rounds -> Rank points only, pool remains intact in contract
     for (let r = 0; r < 2; r++) {
       await flashDuel.write.startRound([1n], { account: p1.account });
+      await flashDuel.write.startRound([1n], { account: p2.account });
       const d = await flashDuel.read.duels([1n]);
       const cur = await publicClient.getBlockNumber();
       await mine(Number(d[5] - cur));
@@ -62,9 +64,9 @@ describe("FlashDuel (Ranked Season + 90/10 Weekly Prize Pool)", function () {
     }
 
     expect(await flashDuel.read.weeklyPrizePool()).to.equal(POOL_PER_MATCH);
-    expect(await flashDuel.read.trophies([p1.account.address])).to.equal(50n);
+    expect(await flashDuel.read.trophies([p1.account.address])).to.equal(30n);
     expect(await flashDuel.read.trophies([p2.account.address])).to.equal(0n);
-    expect(await flashDuel.read.allTimeTrophies([p1.account.address])).to.equal(50n);
+    expect(await flashDuel.read.allTimeTrophies([p1.account.address])).to.equal(30n);
     expect(await flashDuel.read.allTimeWins([p1.account.address])).to.equal(1n);
   });
 
@@ -172,7 +174,69 @@ describe("FlashDuel (Ranked Season + 90/10 Weekly Prize Pool)", function () {
     expect(await flashDuel.read.currentSeason()).to.equal(2n);
     expect(await flashDuel.read.weeklyPrizePool()).to.equal(0n);
     expect(await flashDuel.read.trophies([p1.account.address])).to.equal(0n);
-    expect(await flashDuel.read.allTimeTrophies([p1.account.address])).to.equal(150n);
+    expect(await flashDuel.read.allTimeTrophies([p1.account.address])).to.equal(90n);
     expect(await flashDuel.read.allTimeWins([p1.account.address])).to.equal(3n);
+  });
+
+  it("requires both players to ready within 20s: missing player loses, or neither wins with NO refund if both miss", async function () {
+    const { flashDuel, p1, p2, publicClient } = await loadFixture(deployFixture);
+
+    // Case 1: p1 readies up, p2 fails to ready within 20s -> p1 wins
+    await flashDuel.write.createDuel({ account: p1.account, value: ENTRY_FEE });
+    await flashDuel.write.joinDuel([1n], { account: p2.account, value: ENTRY_FEE });
+    await flashDuel.write.startRound([1n], { account: p1.account });
+
+    await time.increase(21);
+    await expect(
+      flashDuel.write.startRound([1n], { account: p2.account })
+    ).to.be.rejectedWith("ReadyTimeoutExpired");
+
+    await flashDuel.write.resolveReadyTimeout([1n], { account: p1.account });
+    expect(await flashDuel.read.trophies([p1.account.address])).to.equal(30n);
+    expect(await flashDuel.read.trophies([p2.account.address])).to.equal(0n);
+
+    // Case 2: Neither player readies up within 20s -> NO winner, NO trophies, NO refund
+    const poolBefore = await flashDuel.read.weeklyPrizePool();
+    await flashDuel.write.createDuel({ account: p1.account, value: ENTRY_FEE });
+    await flashDuel.write.joinDuel([2n], { account: p2.account, value: ENTRY_FEE });
+
+    await time.increase(21);
+    const p1BalBefore = await publicClient.getBalance({ address: p1.account.address });
+    const p2BalBefore = await publicClient.getBalance({ address: p2.account.address });
+
+    await flashDuel.write.resolveReadyTimeout([2n], { account: p1.account });
+
+    const d2 = await flashDuel.read.duels([2n]);
+    expect(d2[7]).to.equal(4); // Finished
+    // Trophies unchanged from Case 1 (no winner)
+    expect(await flashDuel.read.trophies([p1.account.address])).to.equal(30n);
+    expect(await flashDuel.read.trophies([p2.account.address])).to.equal(0n);
+    // Pool kept the 0.09 MON (no refund)
+    expect(await flashDuel.read.weeklyPrizePool()).to.equal(poolBefore + POOL_PER_MATCH);
+    expect(await publicClient.getBalance({ address: p2.account.address })).to.equal(p2BalBefore);
+    expect((await publicClient.getBalance({ address: p1.account.address })) <= p1BalBefore).to.equal(true);
+  });
+
+  it("splits 65% / 35% when only 2 players participated, even if 2nd place has 0 points", async function () {
+    const { flashDuel, owner, p1, p2, publicClient } = await loadFixture(deployFixture);
+
+    await playRankedMatch(flashDuel, publicClient, p1, p2, p1);
+    expect(await flashDuel.read.trophies([p1.account.address])).to.equal(30n);
+    expect(await flashDuel.read.trophies([p2.account.address])).to.equal(0n);
+
+    const pool = await flashDuel.read.weeklyPrizePool(); // 0.09 MON
+    const b1Before = await publicClient.getBalance({ address: p1.account.address });
+    const b2Before = await publicClient.getBalance({ address: p2.account.address });
+
+    await flashDuel.write.distributeSeasonRewards({ account: owner.account });
+
+    const b1After = await publicClient.getBalance({ address: p1.account.address });
+    const b2After = await publicClient.getBalance({ address: p2.account.address });
+
+    const expected1st = (pool * 6500n) / 10000n; // 65%
+    const expected2nd = pool - expected1st;      // 35%
+    expect(b1After - b1Before).to.equal(expected1st);
+    expect(b2After - b2Before).to.equal(expected2nd);
+    expect(await flashDuel.read.weeklyPrizePool()).to.equal(0n);
   });
 });

@@ -4,6 +4,7 @@ import {
   ABANDON_TIMEOUT_SECONDS,
   explorerTxUrl,
   getLeague,
+  READY_TIMEOUT_SECONDS,
   ROUND_TIMEOUT_BLOCKS,
   shortAddr,
 } from "../config/monad";
@@ -12,8 +13,9 @@ import {
   playDrawBell,
   playFoulBuzzer,
   playGunshot,
-  playReadyTick,
-  playVictoryFanfare,
+  playReadySequence,
+  startMatchBgm,
+  stopMatchBgm,
 } from "../lib/sound";
 import { Icon } from "./Icons";
 
@@ -40,6 +42,7 @@ interface DuelArenaProps {
   onBack: () => void;
   onCancelDuel: (id: bigint) => void;
   onStartRound: (id: bigint) => void;
+  onResolveReadyTimeout: (id: bigint) => void;
   onShoot: (id: bigint) => void;
   onVoidRound: (id: bigint) => void;
   onClaimAbandoned: (id: bigint) => void;
@@ -58,6 +61,7 @@ export function DuelArena({
   onBack,
   onCancelDuel,
   onStartRound,
+  onResolveReadyTimeout,
   onShoot,
   onVoidRound,
   onClaimAbandoned,
@@ -72,6 +76,8 @@ export function DuelArena({
   const rightAddr = leftIsA ? duel.playerB : duel.playerA;
   const leftWins = leftIsA ? duel.winsA : duel.winsB;
   const rightWins = leftIsA ? duel.winsB : duel.winsA;
+  const leftReady = leftIsA ? duel.readyA : duel.readyB;
+  const rightReady = leftIsA ? duel.readyB : duel.readyA;
 
   const leftTrophies = trophiesByAddress.get(leftAddr.toLowerCase()) ?? 0;
   const rightTrophies =
@@ -89,8 +95,13 @@ export function DuelArena({
     duel.status === 2 && blockTimestamp > duel.lastActionAt
       ? blockTimestamp - duel.lastActionAt
       : 0n;
+  const readyTimeLeft =
+    duel.status === 2 && !roundActive
+      ? Math.max(0, Number(READY_TIMEOUT_SECONDS) - Number(idleSeconds))
+      : 0;
+  const readyExpired = duel.status === 2 && !roundActive && idleSeconds > READY_TIMEOUT_SECONDS;
   const canClaimAbandoned =
-    duel.status === 2 && isParticipant && idleSeconds >= ABANDON_TIMEOUT_SECONDS;
+    duel.status === 2 && roundActive && isParticipant && idleSeconds >= ABANDON_TIMEOUT_SECONDS;
 
   const duelTxs = txHistory.filter((t) => t.duelId === duel.id);
   const roundResultForDuel =
@@ -109,6 +120,30 @@ export function DuelArena({
   const prevRightWinsRef = useRef(rightWins);
   const prevStatusRef = useRef(duel.status);
   const handledResultTxRef = useRef<string | null>(null);
+  const roundShotPlayedRef = useRef<number>(-1);
+  const roundJamPlayedRef = useRef<number>(-1);
+
+  const playFirstShotOfRound = useCallback((roundNum: number) => {
+    if (roundShotPlayedRef.current === roundNum) return;
+    roundShotPlayedRef.current = roundNum;
+    playGunshot();
+  }, []);
+
+  const playJamOnce = useCallback((roundNum: number) => {
+    if (roundJamPlayedRef.current === roundNum) return;
+    roundJamPlayedRef.current = roundNum;
+    playFoulBuzzer();
+  }, []);
+
+  // Loop BGM while the duel is Active; stop when finished/cancelled or leaving arena
+  useEffect(() => {
+    if (duel.status === 2) {
+      startMatchBgm();
+    } else {
+      stopMatchBgm();
+    }
+    return () => stopMatchBgm();
+  }, [duel.status]);
 
   const triggerShake = useCallback(() => {
     setShaking(false);
@@ -127,7 +162,9 @@ export function DuelArena({
       setRightDrawn(false);
       setFoulSide(null);
       setRecentNote("");
-      playReadyTick();
+      roundShotPlayedRef.current = -1;
+      roundJamPlayedRef.current = -1;
+      startMatchBgm();
     }
     prevSignalBlockRef.current = duel.signalBlock;
   }, [duel.signalBlock]);
@@ -152,7 +189,7 @@ export function DuelArena({
 
     if (roundResultForDuel.isFoul) {
       setFoulSide(shooterIsLeft ? "left" : "right");
-      playFoulBuzzer();
+      playJamOnce(roundResultForDuel.roundNumber);
       triggerShake();
       setRecentNote(
         shooterIsLeft
@@ -161,13 +198,17 @@ export function DuelArena({
       );
     } else {
       setFoulSide(null);
+      if (shooterIsLeft) {
+        triggerMuzzleFlash("left");
+        playFirstShotOfRound(roundResultForDuel.roundNumber);
+      }
       setRecentNote(
         winnerIsLeft
           ? `You fired first at block #${roundResultForDuel.shotBlock} (${roundResultForDuel.confirmMs} ms).`
           : `Opponent fired first at block #${roundResultForDuel.shotBlock}.`
       );
     }
-  }, [roundResultForDuel, leftAddr, triggerShake]);
+  }, [roundResultForDuel, leftAddr, playFirstShotOfRound, playJamOnce, triggerMuzzleFlash, triggerShake]);
 
   useEffect(() => {
     const leftIncreased = leftWins > prevLeftWinsRef.current;
@@ -176,20 +217,20 @@ export function DuelArena({
     if (rightIncreased && !leftIncreased && !leftDrawn) {
       setRightDrawn(true);
       triggerMuzzleFlash("right");
-      playGunshot();
+      playFirstShotOfRound(duel.roundNumber);
       triggerShake();
       setRecentNote((prev) => prev || `Opponent fired first. Score ${leftWins}–${rightWins}.`);
     } else if (leftIncreased && !rightIncreased && !leftDrawn) {
       setRightDrawn(true);
       setFoulSide("right");
-      playFoulBuzzer();
+      playJamOnce(duel.roundNumber);
       triggerShake();
       setRecentNote((prev) => prev || `Opponent fouled early. Score ${leftWins}–${rightWins}.`);
     }
 
     prevLeftWinsRef.current = leftWins;
     prevRightWinsRef.current = rightWins;
-  }, [leftWins, rightWins, leftDrawn, triggerMuzzleFlash, triggerShake]);
+  }, [leftWins, rightWins, leftDrawn, duel.roundNumber, playFirstShotOfRound, playJamOnce, triggerMuzzleFlash, triggerShake]);
 
   useEffect(() => {
     if (duel.status === 4 && prevStatusRef.current !== 4) {
@@ -197,7 +238,6 @@ export function DuelArena({
       const leftWon = wAddr.toLowerCase() === leftAddr.toLowerCase();
       if (leftWon) {
         setLeftDrawn(true);
-        playVictoryFanfare();
       } else {
         setRightDrawn(true);
       }
@@ -207,18 +247,32 @@ export function DuelArena({
 
   const handleTriggerShoot = useCallback(() => {
     if (!roundActive || roundTimedOut || !isParticipant || pendingAction) return;
+    startMatchBgm();
     setLeftDrawn(true);
-    triggerMuzzleFlash("left");
-    playGunshot();
+    if (!signalLive && blocksUntilSignal > 3n) {
+      // Clearly early -> play gun jam SFX immediately
+      playJamOnce(duel.roundNumber);
+    } else if (signalLive) {
+      // Signal already live -> play shot SFX immediately (first firing only)
+      triggerMuzzleFlash("left");
+      playFirstShotOfRound(duel.roundNumber);
+    }
+    // If 1..3 blocks before signal, wait for on-chain RoundResolved verdict (~400ms)
+    // so jam vs shot SFX always matches the exact block the tx landed in.
     triggerShake();
     onShoot(duel.id);
   }, [
+    blocksUntilSignal,
     duel.id,
+    duel.roundNumber,
     isParticipant,
     onShoot,
     pendingAction,
+    playFirstShotOfRound,
+    playJamOnce,
     roundActive,
     roundTimedOut,
+    signalLive,
     triggerMuzzleFlash,
     triggerShake,
   ]);
@@ -248,13 +302,19 @@ export function DuelArena({
     return () => window.removeEventListener("keydown", handler);
   }, [handleTriggerShoot, isParticipant, pendingAction, roundActive, roundTimedOut]);
 
-  const winnerAddr = duel.status === 4 ? (duel.winsA >= 2 ? duel.playerA : duel.playerB) : null;
+  const bothForfeited = duel.status === 4 && duel.winsA < 2 && duel.winsB < 2;
+  const winnerAddr =
+    duel.status === 4 && !bothForfeited
+      ? duel.winsA >= 2
+        ? duel.playerA
+        : duel.playerB
+      : null;
   const iWonDuel = winnerAddr ? winnerAddr.toLowerCase() === leftAddr.toLowerCase() : false;
   const latestTx = duelTxs[0] ?? null;
 
-  let cardEyebrow = `Season #${duel.season.toString()} · Round ${Math.max(1, duel.roundNumber)}`;
+  let cardEyebrow = `Season #${duel.season.toString()} · Round ${Math.max(1, duel.roundNumber + (roundActive ? 0 : 1))}`;
   let cardHeading = "Take your mark";
-  let cardSubtitle = "Wait for the draw signal before firing.";
+  let cardSubtitle = `Both players must give Ready within 20s (${readyTimeLeft}s left).`;
 
   if (duel.status === 1) {
     cardEyebrow = `Open Ranked Duel · Season #${duel.season.toString()}`;
@@ -267,10 +327,15 @@ export function DuelArena({
     cardSubtitle = "0.05 MON entry fee was refunded to the creator.";
   } else if (duel.status === 4) {
     cardEyebrow = `Season #${duel.season.toString()} · Match complete`;
-    cardHeading = iWonDuel ? "Duel won" : "Duel lost";
-    cardSubtitle = iWonDuel
-      ? "+50 Season Rank toward the Weekly MON Prize Pool (Top 3 split 50/30/20%)"
-      : `${shortAddr(winnerAddr!)} earned +50 Season Rank · −20 Season Rank (min 0)`;
+    if (bothForfeited) {
+      cardHeading = "No winner";
+      cardSubtitle = "Neither player gave Ready within 20s. Entry fees remain in the Weekly Prize Pool (no refund).";
+    } else {
+      cardHeading = iWonDuel ? "Duel won" : "Duel lost";
+      cardSubtitle = iWonDuel
+        ? "+30 Season Rank toward the Weekly MON Prize Pool (Top 3 split 50/30/20%)"
+        : `${shortAddr(winnerAddr!)} earned +30 Season Rank · −20 Season Rank (min 0)`;
+    }
   } else if (roundTimedOut) {
     cardEyebrow = `Round ${duel.roundNumber}`;
     cardHeading = "Round timed out";
@@ -283,19 +348,37 @@ export function DuelArena({
     cardEyebrow = `Round ${duel.roundNumber}`;
     cardHeading = "Hold steady…";
     cardSubtitle = `Fire early and you lose the round (~${blocksUntilSignal.toString()} blocks left).`;
+  } else if (readyExpired) {
+    cardEyebrow = "20s Ready window expired";
+    if (leftReady && !rightReady) {
+      cardHeading = "Opponent missed Ready!";
+      cardSubtitle = "Opponent failed to give Ready within 20s. Resolve now to claim the win.";
+    } else if (rightReady && !leftReady) {
+      cardHeading = "You missed Ready!";
+      cardSubtitle = "You failed to give Ready within 20s. Opponent wins by forfeit.";
+    } else {
+      cardHeading = "Both missed Ready!";
+      cardSubtitle = "Neither player gave Ready within 20s. Neither wins — no refund.";
+    }
+  } else if (leftReady && !rightReady) {
+    cardEyebrow = `Ready ✓ · ${readyTimeLeft}s left`;
+    cardHeading = "Waiting on rival…";
+    cardSubtitle = `You are Ready! Opponent has ${readyTimeLeft}s to give Ready or forfeit.`;
   } else if (recentNote) {
-    cardEyebrow = `Round ${duel.roundNumber} complete`;
+    cardEyebrow = `Round ${duel.roundNumber} complete · ${readyTimeLeft}s to Ready`;
     cardHeading = "Round settled";
-    cardSubtitle = recentNote;
+    cardSubtitle = `${recentNote} Give Ready within ${readyTimeLeft}s for the next round.`;
   }
 
   const opponentStatus =
     rightAddr === ZERO_ADDR
       ? "Waiting…"
       : duel.status === 4
-        ? iWonDuel
-          ? "Defeated"
-          : "Winner"
+        ? bothForfeited
+          ? "Forfeited"
+          : iWonDuel
+            ? "Defeated"
+            : "Winner"
         : foulSide === "right"
           ? "Foul!"
           : rightDrawn
@@ -304,7 +387,9 @@ export function DuelArena({
               ? signalLive
                 ? "Drawing!"
                 : "Hand on holster"
-              : "Ready";
+              : rightReady
+                ? "Ready ✓"
+                : "Not Ready";
 
   return (
     <>
@@ -320,7 +405,7 @@ export function DuelArena({
               ·
             </span>
             <span className="font-mono text-gold">
-              Ranked Season #{duel.season.toString()} (+50 Rank)
+              Ranked Season #{duel.season.toString()} (+30 Rank)
             </span>
             <span aria-hidden="true" className="px-1.5">
               ·
@@ -428,20 +513,43 @@ export function DuelArena({
                 </button>
               )}
 
-              {duel.status === 2 && !roundActive && isParticipant && (
+              {duel.status === 2 && !roundActive && !readyExpired && isParticipant && !leftReady && (
                 <button
                   type="button"
                   data-duel-action
                   disabled={!!pendingAction}
                   className={primaryButton}
-                  onClick={() => onStartRound(duel.id)}
+                  onClick={() => {
+                    startMatchBgm();
+                    playReadySequence();
+                    onStartRound(duel.id);
+                  }}
                 >
                   <Icon name="flag" size={16} />
-                  {pendingAction === "Start Round"
-                    ? "Starting…"
-                    : duel.roundNumber === 0
-                      ? "Ready up"
-                      : `Next round (${duel.roundNumber + 1})`}
+                  {pendingAction === "Ready Up"
+                    ? "Confirming Ready…"
+                    : `Ready up (${readyTimeLeft}s)`}
+                </button>
+              )}
+
+              {duel.status === 2 && !roundActive && !readyExpired && isParticipant && leftReady && (
+                <span className="inline-flex min-h-11 items-center gap-2 rounded-md border border-emerald-ink/50 bg-emerald-ink/10 px-4 text-sm font-semibold text-emerald-ink">
+                  <Icon name="check" size={16} /> Ready ✓ · Waiting ({readyTimeLeft}s)
+                </span>
+              )}
+
+              {duel.status === 2 && !roundActive && readyExpired && (
+                <button
+                  type="button"
+                  disabled={!!pendingAction}
+                  className={primaryButton}
+                  onClick={() => onResolveReadyTimeout(duel.id)}
+                >
+                  {pendingAction === "Resolve Ready Timeout"
+                    ? "Resolving…"
+                    : leftReady && !rightReady
+                      ? "Claim Forfeit Win (+30 Rank)"
+                      : "Resolve 20s Timeout"}
                 </button>
               )}
 
@@ -490,7 +598,7 @@ export function DuelArena({
                 >
                   {pendingAction === "Claim Abandoned"
                     ? "Claiming…"
-                    : "Claim abandoned (+50 Rank)"}
+                    : "Claim abandoned (+30 Rank)"}
                 </button>
               )}
             </div>

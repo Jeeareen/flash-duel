@@ -78,6 +78,7 @@ export function App() {
     cancelDuel,
     joinDuel,
     startRound,
+    resolveReadyTimeout,
     shoot,
     voidRound,
     claimAbandoned,
@@ -343,6 +344,7 @@ export function App() {
             onBack={() => setSelectedDuelId(null)}
             onCancelDuel={cancelDuel}
             onStartRound={startRound}
+            onResolveReadyTimeout={resolveReadyTimeout}
             onShoot={shoot}
             onVoidRound={voidRound}
             onClaimAbandoned={claimAbandoned}

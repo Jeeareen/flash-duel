@@ -31,6 +31,8 @@ export interface DuelView {
   status: DuelStatus;
   season: bigint;
   entryFee: bigint;
+  readyA: boolean;
+  readyB: boolean;
 }
 
 export interface LeaderboardEntry {
@@ -80,6 +82,8 @@ function parseDuelTuple(id: bigint, raw: readonly unknown[]): DuelView {
     status: Number(raw[7]) as DuelStatus,
     season: raw.length > 8 ? BigInt(raw[8] as bigint | number) : 1n,
     entryFee: raw.length > 9 ? BigInt(raw[9] as bigint | number) : ENTRY_FEE_WEI,
+    readyA: raw.length > 10 ? Boolean(raw[10]) : false,
+    readyB: raw.length > 11 ? Boolean(raw[11]) : false,
   };
 }
 
@@ -169,7 +173,7 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
 
       const nextId = nextIdRaw as bigint;
       const totalDuels = nextId > 1n ? nextId - 1n : 0n;
-      const maxFetch = 15n;
+      const maxFetch = 50n;
       const startId = totalDuels > maxFetch ? totalDuels - maxFetch + 1n : 1n;
 
       const duelIds: bigint[] = [];
@@ -274,7 +278,7 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
   useEffect(() => {
     if (selectedDuelId === null) return;
     refreshActiveDuel(selectedDuelId);
-    const timer = setInterval(() => refreshActiveDuel(selectedDuelId), 500);
+    const timer = setInterval(() => refreshActiveDuel(selectedDuelId), 450);
     return () => clearInterval(timer);
   }, [refreshActiveDuel, selectedDuelId]);
 
@@ -351,8 +355,10 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
       setErrorMsg(null);
       setPendingAction(action);
       try {
+        // Skip estimateContractGas on shoot() and startRound() for minimum latency
+        // and to avoid extra RPC stalls during the 20s Ready window.
         let gasLimit: bigint = GAS_LIMITS[functionName];
-        if (functionName !== "shoot") {
+        if (functionName !== "shoot" && functionName !== "startRound") {
           const estimated = await publicClient.estimateContractGas({
             address: FLASH_DUEL_ADDRESS,
             abi: FLASH_DUEL_ABI,
@@ -379,6 +385,7 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
         const receipt = await publicClient.waitForTransactionReceipt({
           hash,
           pollingInterval: 250,
+          timeout: 20_000,
         });
 
         const confirmMs = Math.round(performance.now() - t0);
@@ -449,7 +456,12 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
   );
 
   const startRound = useCallback(
-    (id: bigint) => sendGameTx("Start Round", "startRound", [id], undefined, id),
+    (id: bigint) => sendGameTx("Ready Up", "startRound", [id], undefined, id),
+    [sendGameTx]
+  );
+
+  const resolveReadyTimeout = useCallback(
+    (id: bigint) => sendGameTx("Resolve Ready Timeout", "resolveReadyTimeout", [id], undefined, id),
     [sendGameTx]
   );
 
@@ -490,6 +502,7 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
     cancelDuel,
     joinDuel,
     startRound,
+    resolveReadyTimeout,
     shoot,
     voidRound,
     claimAbandoned,
