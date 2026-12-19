@@ -2,6 +2,7 @@ import { defineChain, fallback, http, type Abi, type Address } from "viem";
 import deployment from "../../../deployments/monadTestnet.json";
 
 export const MONAD_RPC_URLS = [
+  "https://rpc-testnet.monadinfra.com",
   "https://rpc.ankr.com/monad_testnet",
   "https://monad-testnet.drpc.org",
   "https://testnet-rpc.monad.xyz",
@@ -15,12 +16,13 @@ export function createMonadTransport() {
   return fallback(
     MONAD_RPC_URLS.map((url) =>
       http(url, {
+        batch: true,
         retryCount: 1,
         retryDelay: 200,
-        timeout: 3_500,
+        timeout: 4_000,
       })
     ),
-    { rank: false }
+    { rank: { interval: 15_000 } }
   );
 }
 
@@ -59,7 +61,7 @@ export const GAS_LIMITS = {
   joinDuel: 180_000n,
   startRound: 140_000n,
   resolveReadyTimeout: 150_000n,
-  shoot: 185_000n,
+  shoot: 260_000n,
   voidRound: 60_000n,
   claimAbandoned: 145_000n,
 } as const;

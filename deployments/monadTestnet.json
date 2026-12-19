@@ -2,11 +2,11 @@
   "network": "monadTestnet",
   "chainId": 10143,
   "contractName": "FlashDuel",
-  "address": "0xdecedc3474c159efe259c71a72282074a0a97c5a",
+  "address": "0x638f0433327045cf3e8f561b570e07175387d134",
   "deployer": "0xf5cb7414233ec58560ccbf76d44f0941f76ccdc2",
   "protocolTreasury": "0xf5cb7414233ec58560ccbf76d44f0941f76ccdc2",
-  "explorerUrl": "https://testnet.monadvision.com/address/0xdecedc3474c159efe259c71a72282074a0a97c5a",
-  "deployedAt": "2026-12-19T11:55:45.664Z",
+  "explorerUrl": "https://testnet.monadvision.com/address/0x638f0433327045cf3e8f561b570e07175387d134",
+  "deployedAt": "2026-12-19T12:28:03.360Z",
   "abi": [
     {
       "inputs": [
@@ -719,6 +719,19 @@
     {
       "inputs": [],
       "name": "TROPHY_WIN",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "TWO_PLAYER_FIRST_BPS",
       "outputs": [
         {
           "internalType": "uint256",

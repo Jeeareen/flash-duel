@@ -218,9 +218,9 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
         ),
       ]);
 
-      const parsedDuels: DuelView[] = duelTuples.map((raw, idx) =>
-        parseDuelTuple(duelIds[idx], raw as readonly unknown[])
-      );
+      const parsedDuels: DuelView[] = duelTuples
+        .map((raw, idx) => parseDuelTuple(duelIds[idx], raw as readonly unknown[]))
+        .filter((d) => d.season === BigInt(seasonRaw as bigint | number));
       setDuels(parsedDuels);
 
       const entries: LeaderboardEntry[] = players
@@ -268,9 +268,19 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
     }
   }, []);
 
+  // Clear local tx/round history when a new season begins
+  const prevSeasonRef = useRef<number>(1);
+  useEffect(() => {
+    if (currentSeason !== prevSeasonRef.current) {
+      prevSeasonRef.current = currentSeason;
+      setTxHistory([]);
+      setLastRoundResult(null);
+    }
+  }, [currentSeason]);
+
   useEffect(() => {
     refreshState();
-    const intervalMs = selectedDuelId !== null ? 3000 : 2500;
+    const intervalMs = selectedDuelId !== null ? 6000 : 5000;
     const timer = setInterval(() => refreshState(), intervalMs);
     return () => clearInterval(timer);
   }, [refreshState, selectedDuelId]);
@@ -278,7 +288,7 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
   useEffect(() => {
     if (selectedDuelId === null) return;
     refreshActiveDuel(selectedDuelId);
-    const timer = setInterval(() => refreshActiveDuel(selectedDuelId), 450);
+    const timer = setInterval(() => refreshActiveDuel(selectedDuelId), 600);
     return () => clearInterval(timer);
   }, [refreshActiveDuel, selectedDuelId]);
 
@@ -390,6 +400,14 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
 
         const confirmMs = Math.round(performance.now() - t0);
         setLastConfirmMs(confirmMs);
+
+        if (receipt.status === "reverted") {
+          await refreshState();
+          if (functionName !== "shoot") {
+            setErrorMsg(`${action} reverted on-chain (tx ${hash.slice(0, 10)}…).`);
+          }
+          return null;
+        }
 
         const detail = parseReceiptDetails(receipt, confirmMs);
 
