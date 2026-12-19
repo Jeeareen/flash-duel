@@ -52,19 +52,21 @@ export const FLASH_DUEL_ABI = deployment.abi as Abi;
 
 // Explicit gas limits — Monad charges gasLimit rather than gasUsed.
 // Non-shoot actions use estimateContractGas + 15% buffer (falling back to these limits).
-// shoot() uses GAS_LIMITS.shoot directly to avoid any preflight RPC latency.
+// shoot() uses GAS_LIMITS.shoot directly to preserve reflex reaction speed.
 export const GAS_LIMITS = {
-  createDuel: 165_000n,
-  cancelDuel: 55_000n,
-  joinDuel: 125_000n,
-  startRound: 55_000n,
-  shoot: 135_000n,
-  voidRound: 50_000n,
-  claimAbandoned: 135_000n,
+  createDuel: 195_000n,
+  cancelDuel: 65_000n,
+  joinDuel: 180_000n,
+  startRound: 65_000n,
+  shoot: 185_000n,
+  voidRound: 60_000n,
+  claimAbandoned: 145_000n,
 } as const;
 
-export const ENTRY_FEE_WEI = 10_000_000_000_000_000n; // 0.01 MON
-export const FUND_AMOUNT_WEI = 250_000_000_000_000_000n; // 0.25 MON (entry fees + gas for multiple duels)
+// Ranked Season Economics: 0.05 MON entry (90% Weekly Prize Pool / 10% Protocol Treasury)
+export const ENTRY_FEE_WEI = 50_000_000_000_000_000n;    // 0.05 MON per player
+export const FUND_AMOUNT_WEI = 250_000_000_000_000_000n; // 0.25 MON quick-fund amount
+
 export const ROUND_TIMEOUT_BLOCKS = 40n;
 export const ABANDON_TIMEOUT_SECONDS = 60n;
 

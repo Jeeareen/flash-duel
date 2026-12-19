@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { formatEther, type Address } from "viem";
 import {
   ENTRY_FEE_WEI,
@@ -6,10 +7,35 @@ import {
   shortAddr,
 } from "../config/monad";
 import type { DuelView, LeaderboardEntry } from "../hooks/useFlashDuel";
+import { Icon } from "./Icons";
+
+const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
+
+const mutedButton =
+  "inline-flex min-h-11 items-center justify-center gap-2 rounded-md px-3 text-sm font-semibold text-dust hover:bg-[#ffffff0d] hover:text-cream disabled:opacity-45 disabled:cursor-not-allowed";
+const primaryButton =
+  "gold-button inline-flex min-h-11 items-center justify-center gap-2 rounded-md px-5 py-2.5 text-sm font-bold disabled:opacity-45 disabled:cursor-not-allowed";
+const panel = "rounded-xl border border-line bg-surface";
+const eyebrow = "text-sm font-semibold tracking-[.16em] uppercase";
+
+function formatCountdown(targetSec: number, nowSec: number): string {
+  if (!targetSec || targetSec <= nowSec) return "Ready for distribution";
+  const diff = targetSec - nowSec;
+  const days = Math.floor(diff / 86400);
+  const hours = Math.floor((diff % 86400) / 3600);
+  const mins = Math.floor((diff % 3600) / 60);
+  const secs = diff % 60;
+  return `${days}d ${hours}h ${mins}m ${secs}s`;
+}
 
 interface LobbyProps {
   myAddress: Address;
   myBalance: bigint;
+  currentSeason: number;
+  seasonEndTime: number;
+  weeklyPrizePool: bigint;
+  isOwnerConnected: boolean;
+  isDistributing: boolean;
   duels: DuelView[];
   leaderboard: LeaderboardEntry[];
   trophiesByAddress: Map<string, number>;
@@ -18,18 +44,17 @@ interface LobbyProps {
   onCancelDuel: (id: bigint) => void;
   onJoinDuel: (id: bigint) => void;
   onOpenDuel: (id: bigint) => void;
+  onDistributeSeason: () => void;
 }
-
-const STATUS_LABELS: Record<number, string> = {
-  1: "Open",
-  2: "Active",
-  3: "Cancelled",
-  4: "Finished",
-};
 
 export function Lobby({
   myAddress,
   myBalance,
+  currentSeason,
+  seasonEndTime,
+  weeklyPrizePool,
+  isOwnerConnected,
+  isDistributing,
   duels,
   leaderboard,
   trophiesByAddress,
@@ -38,168 +63,414 @@ export function Lobby({
   onCancelDuel,
   onJoinDuel,
   onOpenDuel,
+  onDistributeSeason,
 }: LobbyProps) {
+  const [howTo, setHowTo] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+
+  useEffect(() => {
+    const t = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
+    return () => clearInterval(t);
+  }, []);
+
   const meLower = myAddress.toLowerCase();
   const hasEnoughForEntry = myBalance >= ENTRY_FEE_WEI;
 
+  const poolNum = Number(formatEther(weeklyPrizePool));
+  const payout1st = (poolNum * 0.5).toFixed(4);
+  const payout2nd = (poolNum * 0.3).toFixed(4);
+  const payout3rd = (poolNum * 0.2).toFixed(4);
+
   return (
-    <div className="lobby-grid">
-      <section className="card">
-        <div className="card-header">
+    <>
+      {/* Live Weekly Season Prize Pool Banner */}
+      <section
+        aria-label="Weekly Season Prize Pool"
+        className="mb-5 rounded-xl border border-gold/55 bg-[linear-gradient(135deg,#241b12_0%,#191613_55%,#1a1626_100%)] p-5 shadow-[0_10px_30px_rgba(0,0,0,0.45)]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2>Duel Lobby</h2>
-            <p className="muted">
-              Entry: <strong>{formatEther(ENTRY_FEE_WEI)} MON stake + network gas</strong> · Winner
-              takes <strong>{formatEther(ENTRY_FEE_WEI * 2n)} MON</strong> (100% pot)
+            <p className="flex items-center gap-2 text-xs font-bold tracking-[.15em] text-gold uppercase">
+              <Icon name="trophy" size={15} /> Season #{currentSeason} · Weekly Leaderboard Prize Pool
             </p>
+            <div className="mt-1 flex flex-wrap items-baseline gap-3">
+              <span className="font-west text-[clamp(1.75rem,3.5vw,2.6rem)] leading-none text-cream">
+                {poolNum.toFixed(4)} MON
+              </span>
+              <span className="font-mono text-xs text-lilac">
+                Ends in: <strong className="text-cream">{formatCountdown(seasonEndTime, nowSec)}</strong>
+              </span>
+            </div>
           </div>
-          <button
-            className="btn btn-primary"
-            disabled={!!pendingAction || !hasEnoughForEntry}
-            onClick={onCreateDuel}
-            title={!hasEnoughForEntry ? "Fund your Game Key with at least 0.01 MON + gas" : ""}
-          >
-            {pendingAction === "Create Duel" ? "Creating..." : "+ Create Duel (0.01 MON)"}
-          </button>
+
+          {/* Top 3 Reward Split */}
+          <div className="grid grid-cols-3 gap-2 sm:gap-3">
+            <div className="rounded-lg border border-gold/50 bg-[#191410d9] px-3 py-2 text-center">
+              <div className="text-[11px] font-bold text-gold">🥇 1st · 50%</div>
+              <div className="mt-0.5 font-mono text-xs font-semibold text-cream">
+                {payout1st} MON
+              </div>
+            </div>
+            <div className="rounded-lg border border-line bg-[#191410d9] px-3 py-2 text-center">
+              <div className="text-[11px] font-bold text-cream">🥈 2nd · 30%</div>
+              <div className="mt-0.5 font-mono text-xs font-semibold text-dust">
+                {payout2nd} MON
+              </div>
+            </div>
+            <div className="rounded-lg border border-line bg-[#191410d9] px-3 py-2 text-center">
+              <div className="text-[11px] font-bold text-dust">🥉 3rd · 20%</div>
+              <div className="mt-0.5 font-mono text-xs font-semibold text-dust">
+                {payout3rd} MON
+              </div>
+            </div>
+          </div>
         </div>
 
-        {!hasEnoughForEntry && (
-          <div className="notice">
-            Fund your browser Game Key above before creating or joining a duel.
+        {/* Owner-Only Judge Demo Panel */}
+        {isOwnerConnected && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-gold/30 pt-3.5">
+            <div className="text-xs text-dust">
+              <span className="mr-2 rounded-full border border-lilac/50 bg-lilac/15 px-2 py-0.5 font-bold text-lilac uppercase">
+                Judge Demo Panel (Owner Only)
+              </span>
+              Trigger instant Season #{currentSeason} settlement to Top 3 (50% / 30% / 20%) live.
+            </div>
+            <button
+              type="button"
+              disabled={isDistributing}
+              className="gold-button inline-flex min-h-9 items-center gap-1.5 rounded-md px-3.5 text-xs font-bold disabled:opacity-45"
+              onClick={onDistributeSeason}
+            >
+              <Icon name="trophy" size={14} />
+              {isDistributing ? "Distributing Pool…" : "Demo: End Season & Distribute Pool"}
+            </button>
           </div>
         )}
+      </section>
 
-        {duels.length === 0 ? (
-          <p className="muted empty-state">No duels yet. Create the first duel!</p>
-        ) : (
-          <div className="duel-list">
-            {duels.map((d) => {
-              const isCreator = d.playerA.toLowerCase() === meLower;
-              const isPlayerB = d.playerB.toLowerCase() === meLower;
-              const isParticipant = isCreator || isPlayerB;
-              const creatorTrophies = trophiesByAddress.get(d.playerA.toLowerCase()) ?? 0;
-              const creatorLeague = getLeague(creatorTrophies);
-              const pot = d.status === 1 ? "0.01 MON" : "0.02 MON";
+      {/* Hero Banner with Single Clean Ranked Duel CTA */}
+      <section
+        aria-labelledby="lobby-title"
+        className={`${panel} relative isolate flex min-h-[330px] items-center overflow-hidden bg-[#211811]`}
+      >
+        {!imageFailed && (
+          <img
+            src="/duel-arena.webp"
+            alt=""
+            onError={() => setImageFailed(true)}
+            className="absolute inset-y-0 right-0 -z-20 h-full w-full object-cover object-[center_46%] sm:w-[80%]"
+          />
+        )}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 -z-10 bg-[linear-gradient(90deg,#191410_0%,#191410f8_28%,#191410bf_60%,#19141040_100%)]"
+        />
 
-              return (
-                <div key={d.id.toString()} className={`duel-row status-${d.status}`}>
-                  <div className="duel-row-info">
-                    <div className="duel-row-top">
-                      <span className="duel-id">Duel #{d.id.toString()}</span>
-                      <span className={`pill pill-${d.status}`}>{STATUS_LABELS[d.status]}</span>
-                      <span className="pot-tag">Pot: {pot}</span>
-                    </div>
-                    <div className="duel-row-meta">
-                      <span>
-                        Creator: <code>{shortAddr(d.playerA)}</code>{" "}
-                        {isCreator && <strong className="you-tag">(You)</strong>}
-                      </span>
-                      <span className={`league-badge ${creatorLeague.badgeClass}`}>
-                        {creatorTrophies} 🏆 {creatorLeague.name}
-                      </span>
-                      {d.status >= 2 && d.playerB !== "0x0000000000000000000000000000000000000000" && (
-                        <span>
-                          vs <code>{shortAddr(d.playerB)}</code>{" "}
-                          {isPlayerB && <strong className="you-tag">(You)</strong>} · Score{" "}
-                          <strong>
-                            {d.winsA}-{d.winsB}
-                          </strong>
+        <div className="p-6 sm:p-10 lg:p-12">
+          <p className={`${eyebrow} mb-3 flex items-center gap-2.5 text-gold`}>
+            <Icon name="target" size={17} /> The Saloon · Season #{currentSeason}
+          </p>
+          <h1
+            id="lobby-title"
+            className="font-west text-[clamp(2.1rem,5vw,4.1rem)] leading-[1.1] text-cream outline-none"
+          >
+            The Duel Lobby
+          </h1>
+          <p className="mt-4 max-w-[430px] text-base leading-relaxed text-dust">
+            One opponent. Best of 3. Pay{" "}
+            <span className="font-mono text-cream">0.05 MON</span> (+ network gas) to duel for{" "}
+            <strong className="text-gold">+50 Season Rank</strong>.{" "}
+            <strong className="text-cream">90%</strong> of every entry goes directly into the Weekly
+            Top-3 Prize Pool.
+          </p>
+
+          <div className="mt-6 flex flex-wrap items-center gap-2 sm:gap-4">
+            <button
+              type="button"
+              className={primaryButton}
+              disabled={!!pendingAction || !hasEnoughForEntry}
+              onClick={onCreateDuel}
+              title={
+                !hasEnoughForEntry
+                  ? "Fund your Game Key in the top bar with at least 0.05 MON + gas"
+                  : ""
+              }
+            >
+              <Icon name="bolt" size={17} />
+              {pendingAction === "Create Ranked Duel"
+                ? "Creating duel…"
+                : "Enter Ranked Duel (0.05 MON)"}
+            </button>
+
+            <button
+              type="button"
+              className={`${mutedButton} text-cream`}
+              aria-expanded={howTo}
+              aria-controls="how-to-play"
+              onClick={() => setHowTo(!howTo)}
+            >
+              How to play{" "}
+              <span
+                aria-hidden="true"
+                className={`ml-0.5 h-1.5 w-1.5 border-r border-b border-current transition-transform ${
+                  howTo ? "rotate-[225deg]" : "rotate-45"
+                }`}
+              />
+            </button>
+          </div>
+
+          <p className="mt-3 text-xs text-dust">
+            90% (<span className="font-mono text-gold">0.045 MON</span>/player) → Weekly Prize Pool ·
+            10% (<span className="font-mono text-cream">0.005 MON</span>/player) → Protocol Treasury
+          </p>
+
+          {!hasEnoughForEntry && (
+            <p className="mt-2 text-xs text-lilac">
+              Open <strong>Game Key</strong> in the header to fund your burner key (+0.25 MON)
+              before entering a Ranked Duel.
+            </p>
+          )}
+        </div>
+      </section>
+
+      {/* Collapsible How to play */}
+      <div id="how-to-play" hidden={!howTo} className={`${panel} mt-4 p-5`}>
+        <h2 className="text-lg font-bold text-cream">How to play</h2>
+        <ol className="mt-3 grid list-inside list-decimal gap-3 text-sm text-dust sm:grid-cols-3">
+          <li>
+            Fund your browser <strong className="text-cream">Game Key</strong> once (zero wallet
+            pop-ups during play) and enter a Ranked Duel for{" "}
+            <strong className="text-gold">0.05 MON</strong> + gas.
+          </li>
+          <li>
+            Wait on <strong className="text-cream">Hold steady…</strong> then press{" "}
+            <strong className="text-cream">Space</strong> or click{" "}
+            <strong className="text-cream">Draw!</strong> Shooting early is a foul.
+          </li>
+          <li>
+            Win <strong className="text-cream">2 rounds</strong> to earn{" "}
+            <strong className="text-gold">+50 Season Rank</strong>. Top 3 at Season End split the
+            Weekly MON Prize Pool <strong className="text-cream">50% / 30% / 20%</strong>.
+          </li>
+        </ol>
+      </div>
+
+      {/* Lobby Board: Recent Duels + Weekly Season Top 3 Leaderboard */}
+      <div className="mt-6 grid items-start gap-5 lg:grid-cols-[1.75fr_1fr]">
+        <section className={panel} aria-labelledby="recent-duels">
+          <div className="flex items-center justify-between gap-3 px-5 py-4">
+            <h2 id="recent-duels" className="text-xl font-bold text-cream">
+              Recent duels
+            </h2>
+            <span className="text-sm text-dust">{duels.length} matches</span>
+          </div>
+
+          <div
+            aria-hidden="true"
+            className="hidden grid-cols-[minmax(0,1.25fr)_minmax(0,1.05fr)_minmax(0,.7fr)_150px] gap-3 border-y border-line bg-[#ffffff03] px-5 py-2.5 text-sm text-dust sm:grid"
+          >
+            <span>Duel</span>
+            <span>Status</span>
+            <span>Entry</span>
+            <span />
+          </div>
+
+          {duels.length === 0 ? (
+            <p className="border-t border-line px-5 py-8 text-center text-sm text-dust sm:border-t-0">
+              No duels on-chain yet. Create the first Season #{currentSeason} showdown above.
+            </p>
+          ) : (
+            <ul className="divide-y divide-line border-t border-line sm:border-t-0">
+              {duels.map((d) => {
+                const isCreator = d.playerA.toLowerCase() === meLower;
+                const isPlayerB = d.playerB.toLowerCase() === meLower;
+                const isParticipant = isCreator || isPlayerB;
+                const creatorTrophies = trophiesByAddress.get(d.playerA.toLowerCase()) ?? 0;
+                const creatorLeague = getLeague(creatorTrophies);
+
+                const dotColor =
+                  d.status === 1
+                    ? "bg-lilac"
+                    : d.status === 2
+                      ? "bg-emerald-ink"
+                      : d.status === 4
+                        ? "bg-gold"
+                        : "bg-[#948476]";
+
+                let statusText = "Cancelled";
+                if (d.status === 1) {
+                  statusText = `Open · ${creatorTrophies} 🏆 ${creatorLeague.name}`;
+                } else if (d.status === 2) {
+                  statusText = `Active · ${d.winsA}–${d.winsB}`;
+                } else if (d.status === 4) {
+                  const winnerIsA = d.winsA >= 2;
+                  const iWon = (winnerIsA && isCreator) || (!winnerIsA && isPlayerB);
+                  statusText = isParticipant
+                    ? `${iWon ? "Won" : "Lost"} · ${d.winsA}–${d.winsB}`
+                    : `Finished · ${d.winsA}–${d.winsB}`;
+                }
+
+                return (
+                  <li
+                    key={d.id.toString()}
+                    className="grid min-h-14 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-5 py-2.5 text-sm sm:grid-cols-[minmax(0,1.25fr)_minmax(0,1.05fr)_minmax(0,.7fr)_150px]"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-cream">Duel #{d.id.toString()}</span>
+                        <span className="rounded-full border border-gold/40 bg-gold/10 px-2 py-0.5 text-[10px] font-bold text-gold uppercase">
+                          Season #{d.season.toString()}
                         </span>
+                      </div>
+                      <span className="font-mono text-xs text-dust">
+                        {shortAddr(d.playerA)}
+                        {isCreator ? " (You)" : ""}
+                        {d.playerB !== ZERO_ADDR ? ` vs ${shortAddr(d.playerB)}` : ""}
+                      </span>
+                    </div>
+
+                    <span className="col-start-1 row-start-2 inline-flex items-center gap-2 text-dust sm:col-auto sm:row-auto">
+                      <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${dotColor}`} />
+                      {statusText}
+                    </span>
+
+                    <span className="hidden font-mono text-xs text-dust sm:block">0.05 MON</span>
+
+                    <div className="col-start-2 row-span-2 row-start-1 flex items-center justify-end gap-2 sm:col-auto sm:row-auto">
+                      {d.status === 1 && isCreator && (
+                        <>
+                          <button
+                            type="button"
+                            className="inline-flex min-h-9 items-center gap-1 text-sm font-semibold text-gold hover:text-cream"
+                            onClick={() => onOpenDuel(d.id)}
+                          >
+                            Enter <Icon name="right" size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!!pendingAction}
+                            className="inline-flex min-h-9 items-center text-xs font-semibold text-dust hover:text-red-300 disabled:opacity-45"
+                            onClick={() => onCancelDuel(d.id)}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      )}
+
+                      {d.status === 1 && !isCreator && (
+                        <button
+                          type="button"
+                          disabled={!!pendingAction || !hasEnoughForEntry}
+                          className="gold-button inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 text-xs font-bold disabled:opacity-45"
+                          onClick={() => onJoinDuel(d.id)}
+                        >
+                          <Icon name="bolt" size={14} /> Join 0.05
+                        </button>
+                      )}
+
+                      {d.status === 2 && (
+                        <button
+                          type="button"
+                          className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap text-sm font-semibold text-emerald-ink hover:text-cream"
+                          onClick={() => onOpenDuel(d.id)}
+                        >
+                          {isParticipant ? "Enter duel" : "Spectate"} <Icon name="right" size={14} />
+                        </button>
+                      )}
+
+                      {d.status === 4 && (
+                        <button
+                          type="button"
+                          className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap text-sm font-semibold text-gold hover:text-cream"
+                          onClick={() => onOpenDuel(d.id)}
+                        >
+                          View result <Icon name="right" size={14} />
+                        </button>
                       )}
                     </div>
-                  </div>
-
-                  <div className="duel-row-actions">
-                    {d.status === 1 && isCreator && (
-                      <>
-                        <button className="btn btn-secondary" onClick={() => onOpenDuel(d.id)}>
-                          Waiting Room
-                        </button>
-                        <button
-                          className="btn btn-danger"
-                          disabled={!!pendingAction}
-                          onClick={() => onCancelDuel(d.id)}
-                        >
-                          Cancel & Refund
-                        </button>
-                      </>
-                    )}
-                    {d.status === 1 && !isCreator && (
-                      <button
-                        className="btn btn-primary"
-                        disabled={!!pendingAction || !hasEnoughForEntry}
-                        onClick={() => onJoinDuel(d.id)}
-                      >
-                        Join (0.01 MON)
-                      </button>
-                    )}
-                    {d.status === 2 && (
-                      <button className="btn btn-primary" onClick={() => onOpenDuel(d.id)}>
-                        {isParticipant ? "Enter Duel" : "Spectate"}
-                      </button>
-                    )}
-                    {d.status === 4 && (
-                      <button className="btn btn-secondary" onClick={() => onOpenDuel(d.id)}>
-                        View Result
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      <section className="card">
-        <h2>Trophy Leaderboard</h2>
-        <p className="muted">
-          Win <strong>+30</strong> · Lose <strong>-20</strong> (min 0) · 0–99 Bronze · 100–249 Silver · 250+ Gold
-        </p>
-
-        {leaderboard.length === 0 ? (
-          <p className="muted empty-state">No players on-chain yet.</p>
-        ) : (
-          <table className="leaderboard-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Player</th>
-                <th>Trophies</th>
-                <th>League</th>
-              </tr>
-            </thead>
-            <tbody>
-              {leaderboard.map((entry, idx) => {
-                const league = getLeague(entry.trophies);
-                const isMe = entry.address.toLowerCase() === meLower;
-                return (
-                  <tr key={entry.address} className={isMe ? "row-me" : ""}>
-                    <td>{idx + 1}</td>
-                    <td>
-                      <a
-                        href={explorerAddressUrl(entry.address)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="addr-link"
-                      >
-                        <code>{shortAddr(entry.address)}</code>
-                      </a>{" "}
-                      {isMe && <span className="you-tag">(You)</span>}
-                    </td>
-                    <td>
-                      <strong>{entry.trophies}</strong>
-                    </td>
-                    <td>
-                      <span className={`league-badge ${league.badgeClass}`}>{league.name}</span>
-                    </td>
-                  </tr>
+                  </li>
                 );
               })}
-            </tbody>
-          </table>
-        )}
-      </section>
-    </div>
+            </ul>
+          )}
+        </section>
+
+        {/* Weekly Season Leaderboard (Top 3 Win Prize Pool) */}
+        <section className={panel} id="leaderboard" aria-labelledby="leaderboard-title">
+          <div className="flex items-center gap-3 px-5 pt-4 text-gold">
+            <Icon name="trophy" size={20} />
+            <h2 id="leaderboard-title" className="text-xl font-bold text-cream">
+              Season #{currentSeason} Top 3
+            </h2>
+          </div>
+          <p className="px-5 pt-1 pb-4 text-sm text-dust">
+            Win +50 · Loss −20 · Top 3 split Weekly Pool (50/30/20%)
+          </p>
+
+          {leaderboard.length === 0 ? (
+            <p className="border-t border-line px-5 py-6 text-center text-sm text-dust">
+              No ranked gunslingers yet.
+            </p>
+          ) : (
+            <table className="w-full text-left text-sm">
+              <thead className="border-y border-line text-dust">
+                <tr>
+                  <th scope="col" className="py-2.5 pl-5 font-medium">
+                    #
+                  </th>
+                  <th scope="col" className="px-2 font-medium">
+                    Gunslinger
+                  </th>
+                  <th scope="col" className="pr-5 text-right font-medium">
+                    Season Rank
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {leaderboard.map((entry, idx) => {
+                  const league = getLeague(entry.trophies);
+                  const isMe = entry.address.toLowerCase() === meLower;
+                  const medal =
+                    entry.trophies > 0
+                      ? idx === 0
+                        ? "🥇 50%"
+                        : idx === 1
+                          ? "🥈 30%"
+                          : idx === 2
+                            ? "🥉 20%"
+                            : `${idx + 1}`
+                      : `${idx + 1}`;
+                  return (
+                    <tr key={entry.address} className={isMe ? "bg-[#e7b9770f]" : ""}>
+                      <td className="py-3 pl-5 whitespace-nowrap text-xs font-semibold text-gold">
+                        {medal}
+                      </td>
+                      <td className="px-2">
+                        <a
+                          href={explorerAddressUrl(entry.address)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block font-mono text-cream hover:text-lilac"
+                        >
+                          {shortAddr(entry.address)}
+                        </a>
+                        <span className="text-xs text-dust">
+                          {isMe ? `You · ${league.name}` : league.name} · All-time:{" "}
+                          {entry.allTimeTrophies}
+                        </span>
+                      </td>
+                      <td className="pr-5 text-right font-mono font-semibold text-gold">
+                        {entry.trophies}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </section>
+      </div>
+    </>
   );
 }

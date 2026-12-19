@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Address } from "viem";
 import {
   ABANDON_TIMEOUT_SECONDS,
@@ -8,6 +8,24 @@ import {
   shortAddr,
 } from "../config/monad";
 import type { DuelView, LastRoundResult, TxRecord } from "../hooks/useFlashDuel";
+import {
+  playDrawBell,
+  playFoulBuzzer,
+  playGunshot,
+  playReadyTick,
+  playVictoryFanfare,
+} from "../lib/sound";
+import { Icon } from "./Icons";
+
+const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
+
+const mutedButton =
+  "inline-flex min-h-11 items-center justify-center gap-2 rounded-md px-3 text-sm font-semibold text-dust hover:bg-[#ffffff0d] hover:text-cream disabled:opacity-45 disabled:cursor-not-allowed";
+const primaryButton =
+  "gold-button inline-flex min-h-11 items-center justify-center gap-2 rounded-md px-5 py-2.5 text-sm font-bold disabled:opacity-45 disabled:cursor-not-allowed";
+const green = "inline-flex items-center gap-1.5 font-mono text-sm text-emerald-ink";
+const panel = "rounded-xl border border-line bg-surface";
+const eyebrow = "text-sm font-semibold tracking-[.16em] uppercase";
 
 interface DuelArenaProps {
   duel: DuelView;
@@ -16,6 +34,7 @@ interface DuelArenaProps {
   blockTimestamp: bigint;
   trophiesByAddress: Map<string, number>;
   txHistory: TxRecord[];
+  lastConfirmMs: number | null;
   lastRoundResult: LastRoundResult | null;
   pendingAction: string | null;
   onBack: () => void;
@@ -33,6 +52,7 @@ export function DuelArena({
   blockTimestamp,
   trophiesByAddress,
   txHistory,
+  lastConfirmMs,
   lastRoundResult,
   pendingAction,
   onBack,
@@ -47,236 +67,556 @@ export function DuelArena({
   const isPlayerB = duel.playerB.toLowerCase() === meLower;
   const isParticipant = isPlayerA || isPlayerB;
 
+  const leftIsA = !isPlayerB;
+  const leftAddr = leftIsA ? duel.playerA : duel.playerB;
+  const rightAddr = leftIsA ? duel.playerB : duel.playerA;
+  const leftWins = leftIsA ? duel.winsA : duel.winsB;
+  const rightWins = leftIsA ? duel.winsB : duel.winsA;
+
+  const leftTrophies = trophiesByAddress.get(leftAddr.toLowerCase()) ?? 0;
+  const rightTrophies =
+    rightAddr !== ZERO_ADDR ? (trophiesByAddress.get(rightAddr.toLowerCase()) ?? 0) : 0;
+  const leftLeague = getLeague(leftTrophies);
+  const rightLeague = getLeague(rightTrophies);
+
   const roundActive = duel.status === 2 && duel.signalBlock > 0n;
   const signalLive = roundActive && blockNumber >= duel.signalBlock;
   const roundTimedOut = roundActive && blockNumber > duel.signalBlock + ROUND_TIMEOUT_BLOCKS;
-  const blocksUntilSignal = roundActive && blockNumber < duel.signalBlock ? duel.signalBlock - blockNumber : 0n;
+  const blocksUntilSignal =
+    roundActive && blockNumber < duel.signalBlock ? duel.signalBlock - blockNumber : 0n;
 
   const idleSeconds =
     duel.status === 2 && blockTimestamp > duel.lastActionAt
       ? blockTimestamp - duel.lastActionAt
       : 0n;
-  const canClaimAbandoned = duel.status === 2 && isParticipant && idleSeconds >= ABANDON_TIMEOUT_SECONDS;
-
-  const trophiesA = trophiesByAddress.get(duel.playerA.toLowerCase()) ?? 0;
-  const trophiesB = trophiesByAddress.get(duel.playerB.toLowerCase()) ?? 0;
-  const leagueA = getLeague(trophiesA);
-  const leagueB = getLeague(trophiesB);
+  const canClaimAbandoned =
+    duel.status === 2 && isParticipant && idleSeconds >= ABANDON_TIMEOUT_SECONDS;
 
   const duelTxs = txHistory.filter((t) => t.duelId === duel.id);
+  const roundResultForDuel =
+    lastRoundResult && lastRoundResult.duelId === duel.id ? lastRoundResult : null;
 
-  // Spacebar shortcut to fire during an active round
+  const [leftDrawn, setLeftDrawn] = useState(false);
+  const [rightDrawn, setRightDrawn] = useState(false);
+  const [muzzleFlashSide, setMuzzleFlashSide] = useState<"left" | "right" | null>(null);
+  const [shaking, setShaking] = useState(false);
+  const [foulSide, setFoulSide] = useState<"left" | "right" | null>(null);
+  const [recentNote, setRecentNote] = useState<string>("");
+
+  const prevSignalLiveRef = useRef(false);
+  const prevSignalBlockRef = useRef(duel.signalBlock);
+  const prevLeftWinsRef = useRef(leftWins);
+  const prevRightWinsRef = useRef(rightWins);
+  const prevStatusRef = useRef(duel.status);
+  const handledResultTxRef = useRef<string | null>(null);
+
+  const triggerShake = useCallback(() => {
+    setShaking(false);
+    requestAnimationFrame(() => setShaking(true));
+    setTimeout(() => setShaking(false), 380);
+  }, []);
+
+  const triggerMuzzleFlash = useCallback((side: "left" | "right") => {
+    setMuzzleFlashSide(side);
+    setTimeout(() => setMuzzleFlashSide((curr) => (curr === side ? null : curr)), 260);
+  }, []);
+
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === "Space" && roundActive && !roundTimedOut && isParticipant && !pendingAction) {
-        e.preventDefault();
-        onShoot(duel.id);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [duel.id, isParticipant, onShoot, pendingAction, roundActive, roundTimedOut]);
+    if (duel.signalBlock > 0n && prevSignalBlockRef.current === 0n) {
+      setLeftDrawn(false);
+      setRightDrawn(false);
+      setFoulSide(null);
+      setRecentNote("");
+      playReadyTick();
+    }
+    prevSignalBlockRef.current = duel.signalBlock;
+  }, [duel.signalBlock]);
 
-  let stageClass = "stage-idle";
-  let stageHeadline = "WAITING TO START ROUND";
-  let stageSub = "Either player can click Start Round.";
+  useEffect(() => {
+    if (signalLive && !prevSignalLiveRef.current) {
+      playDrawBell();
+    }
+    prevSignalLiveRef.current = signalLive;
+  }, [signalLive]);
+
+  useEffect(() => {
+    if (!roundResultForDuel) return;
+    if (handledResultTxRef.current === roundResultForDuel.txHash) return;
+    handledResultTxRef.current = roundResultForDuel.txHash;
+
+    const shooterIsLeft = roundResultForDuel.shooter.toLowerCase() === leftAddr.toLowerCase();
+    const winnerIsLeft = roundResultForDuel.roundWinner.toLowerCase() === leftAddr.toLowerCase();
+
+    if (shooterIsLeft) setLeftDrawn(true);
+    else setRightDrawn(true);
+
+    if (roundResultForDuel.isFoul) {
+      setFoulSide(shooterIsLeft ? "left" : "right");
+      playFoulBuzzer();
+      triggerShake();
+      setRecentNote(
+        shooterIsLeft
+          ? `False start at block #${roundResultForDuel.shotBlock}. Wait for the draw signal.`
+          : `Opponent fired early at block #${roundResultForDuel.shotBlock}. Point to you.`
+      );
+    } else {
+      setFoulSide(null);
+      setRecentNote(
+        winnerIsLeft
+          ? `You fired first at block #${roundResultForDuel.shotBlock} (${roundResultForDuel.confirmMs} ms).`
+          : `Opponent fired first at block #${roundResultForDuel.shotBlock}.`
+      );
+    }
+  }, [roundResultForDuel, leftAddr, triggerShake]);
+
+  useEffect(() => {
+    const leftIncreased = leftWins > prevLeftWinsRef.current;
+    const rightIncreased = rightWins > prevRightWinsRef.current;
+
+    if (rightIncreased && !leftIncreased && !leftDrawn) {
+      setRightDrawn(true);
+      triggerMuzzleFlash("right");
+      playGunshot();
+      triggerShake();
+      setRecentNote((prev) => prev || `Opponent fired first. Score ${leftWins}–${rightWins}.`);
+    } else if (leftIncreased && !rightIncreased && !leftDrawn) {
+      setRightDrawn(true);
+      setFoulSide("right");
+      playFoulBuzzer();
+      triggerShake();
+      setRecentNote((prev) => prev || `Opponent fouled early. Score ${leftWins}–${rightWins}.`);
+    }
+
+    prevLeftWinsRef.current = leftWins;
+    prevRightWinsRef.current = rightWins;
+  }, [leftWins, rightWins, leftDrawn, triggerMuzzleFlash, triggerShake]);
+
+  useEffect(() => {
+    if (duel.status === 4 && prevStatusRef.current !== 4) {
+      const wAddr = duel.winsA >= 2 ? duel.playerA : duel.playerB;
+      const leftWon = wAddr.toLowerCase() === leftAddr.toLowerCase();
+      if (leftWon) {
+        setLeftDrawn(true);
+        playVictoryFanfare();
+      } else {
+        setRightDrawn(true);
+      }
+    }
+    prevStatusRef.current = duel.status;
+  }, [duel.status, duel.winsA, duel.playerA, duel.playerB, leftAddr]);
+
+  const handleTriggerShoot = useCallback(() => {
+    if (!roundActive || roundTimedOut || !isParticipant || pendingAction) return;
+    setLeftDrawn(true);
+    triggerMuzzleFlash("left");
+    playGunshot();
+    triggerShake();
+    onShoot(duel.id);
+  }, [
+    duel.id,
+    isParticipant,
+    onShoot,
+    pendingAction,
+    roundActive,
+    roundTimedOut,
+    triggerMuzzleFlash,
+    triggerShake,
+  ]);
+
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (
+        event.code !== "Space" ||
+        event.repeat ||
+        !roundActive ||
+        roundTimedOut ||
+        !isParticipant ||
+        pendingAction
+      ) {
+        return;
+      }
+      if (
+        event.target instanceof Element &&
+        event.target.closest("a, button:not([data-duel-action]), input, summary")
+      ) {
+        return;
+      }
+      event.preventDefault();
+      handleTriggerShoot();
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [handleTriggerShoot, isParticipant, pendingAction, roundActive, roundTimedOut]);
+
+  const winnerAddr = duel.status === 4 ? (duel.winsA >= 2 ? duel.playerA : duel.playerB) : null;
+  const iWonDuel = winnerAddr ? winnerAddr.toLowerCase() === leftAddr.toLowerCase() : false;
+  const latestTx = duelTxs[0] ?? null;
+
+  let cardEyebrow = `Season #${duel.season.toString()} · Round ${Math.max(1, duel.roundNumber)}`;
+  let cardHeading = "Take your mark";
+  let cardSubtitle = "Wait for the draw signal before firing.";
 
   if (duel.status === 1) {
-    stageClass = "stage-idle";
-    stageHeadline = "WAITING FOR OPPONENT";
-    stageSub = "Share Duel #" + duel.id.toString() + " or open a second window to join.";
+    cardEyebrow = `Open Ranked Duel · Season #${duel.season.toString()}`;
+    cardHeading = "Waiting for rival";
+    cardSubtitle =
+      "0.05 MON entry locked. When an opponent joins, 90% grows the Weekly Prize Pool and 10% funds protocol maintenance.";
   } else if (duel.status === 3) {
-    stageClass = "stage-idle";
-    stageHeadline = "DUEL CANCELLED";
-    stageSub = "0.01 MON entry fee was refunded to creator.";
+    cardEyebrow = "Cancelled";
+    cardHeading = "Duel cancelled";
+    cardSubtitle = "0.05 MON entry fee was refunded to the creator.";
   } else if (duel.status === 4) {
-    const winner = duel.winsA >= 2 ? duel.playerA : duel.playerB;
-    const iWon = winner.toLowerCase() === meLower;
-    stageClass = iWon ? "stage-win" : "stage-finished";
-    stageHeadline = iWon ? "YOU WON 0.02 MON!" : `DUEL FINISHED — ${shortAddr(winner)} WON`;
-    stageSub = "0.02 MON pot settled automatically on-chain.";
+    cardEyebrow = `Season #${duel.season.toString()} · Match complete`;
+    cardHeading = iWonDuel ? "Duel won" : "Duel lost";
+    cardSubtitle = iWonDuel
+      ? "+50 Season Rank toward the Weekly MON Prize Pool (Top 3 split 50/30/20%)"
+      : `${shortAddr(winnerAddr!)} earned +50 Season Rank · −20 Season Rank (min 0)`;
   } else if (roundTimedOut) {
-    stageClass = "stage-timeout";
-    stageHeadline = "ROUND TIMED OUT";
-    stageSub = "No shot within 40 blocks. Void the round to restart.";
+    cardEyebrow = `Round ${duel.roundNumber}`;
+    cardHeading = "Round timed out";
+    cardSubtitle = "No shot within 40 blocks after signal. Void the round to continue.";
   } else if (signalLive) {
-    stageClass = "stage-fire";
-    stageHeadline = "FIRE! SHOOT NOW!";
-    stageSub = "Click SHOOT or press SPACEBAR immediately!";
+    cardEyebrow = `Round ${duel.roundNumber}`;
+    cardHeading = "Draw!";
+    cardSubtitle = "Press Space or click immediately to fire.";
   } else if (roundActive) {
-    stageClass = "stage-ready";
-    stageHeadline = "READY...";
-    stageSub = `Hold your fire! Shooting before signal block is a FOUL (${blocksUntilSignal.toString()} blocks left).`;
+    cardEyebrow = `Round ${duel.roundNumber}`;
+    cardHeading = "Hold steady…";
+    cardSubtitle = `Fire early and you lose the round (~${blocksUntilSignal.toString()} blocks left).`;
+  } else if (recentNote) {
+    cardEyebrow = `Round ${duel.roundNumber} complete`;
+    cardHeading = "Round settled";
+    cardSubtitle = recentNote;
   }
 
+  const opponentStatus =
+    rightAddr === ZERO_ADDR
+      ? "Waiting…"
+      : duel.status === 4
+        ? iWonDuel
+          ? "Defeated"
+          : "Winner"
+        : foulSide === "right"
+          ? "Foul!"
+          : rightDrawn
+            ? "Drawn!"
+            : roundActive
+              ? signalLive
+                ? "Drawing!"
+                : "Hand on holster"
+              : "Ready";
+
   return (
-    <div className="arena-wrap">
-      <div className="arena-topbar">
-        <button className="btn btn-secondary" onClick={onBack}>
-          ← Back to Lobby
+    <>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-x-5 gap-y-1">
+        <button type="button" className={`${mutedButton} -ml-2 px-2`} onClick={onBack}>
+          <Icon name="left" size={16} /> Lobby
         </button>
-        <div className="arena-meta">
-          <strong>Duel #{duel.id.toString()}</strong>
-          <span>·</span>
-          <span>Active Pot: <strong>{duel.status === 1 ? "0.01 MON" : "0.02 MON"}</strong></span>
-          <span>·</span>
-          <span>Round {duel.roundNumber} (Best of 3)</span>
-        </div>
-      </div>
-
-      {/* Scoreboard */}
-      <div className="scoreboard">
-        <div className={`player-box ${isPlayerA ? "player-me" : ""}`}>
-          <div className="player-label">Player A {isPlayerA && "(You)"}</div>
-          <code className="player-addr">{shortAddr(duel.playerA)}</code>
-          <span className={`league-badge ${leagueA.badgeClass}`}>
-            {trophiesA} 🏆 {leagueA.name}
-          </span>
-          <div className="score-num">{duel.winsA}</div>
-        </div>
-
-        <div className="vs-divider">VS</div>
-
-        <div className={`player-box ${isPlayerB ? "player-me" : ""}`}>
-          <div className="player-label">Player B {isPlayerB && "(You)"}</div>
-          <code className="player-addr">
-            {duel.playerB === "0x0000000000000000000000000000000000000000"
-              ? "Waiting..."
-              : shortAddr(duel.playerB)}
-          </code>
-          {duel.playerB !== "0x0000000000000000000000000000000000000000" && (
-            <span className={`league-badge ${leagueB.badgeClass}`}>
-              {trophiesB} 🏆 {leagueB.name}
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h1 className="text-lg font-bold text-cream">Duel #{duel.id.toString()}</h1>
+          <p className="text-sm text-dust">
+            Round {duel.roundNumber} of 3
+            <span aria-hidden="true" className="px-1.5">
+              ·
             </span>
-          )}
-          <div className="score-num">{duel.winsB}</div>
+            <span className="font-mono text-gold">
+              Ranked Season #{duel.season.toString()} (+50 Rank)
+            </span>
+            <span aria-hidden="true" className="px-1.5">
+              ·
+            </span>
+            <span className="font-mono text-lilac">
+              Blk #{blockNumber.toString()}
+              {duel.signalBlock > 0n ? ` / Sig #${duel.signalBlock.toString()}` : ""}
+            </span>
+          </p>
         </div>
       </div>
 
-      {/* Block telemetry */}
-      <div className="block-bar">
-        <div>
-          Current Block: <strong>#{blockNumber.toString()}</strong>
+      <section aria-label="Duel arena" className={`${panel} overflow-hidden`}>
+        <div
+          className={[
+            "relative isolate grid min-h-[374px] place-items-center overflow-hidden bg-[radial-gradient(ellipse_at_center,#704222,#231710_80%)] px-4 py-8 sm:min-h-[clamp(400px,56vh,620px)]",
+            shaking ? "fx-shake" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+        >
+          <img
+            src="/duel-ready.jpg"
+            alt="Two gunslingers face off on a dusty Western main street."
+            className="pointer-events-none absolute inset-0 -z-20 h-full w-full object-cover object-[center_43%]"
+            draggable={false}
+          />
+          <img
+            src="/duel-draw.jpg"
+            alt=""
+            className={`stage-half-left pointer-events-none absolute inset-0 -z-10 h-full w-full object-cover object-[center_43%] ${
+              leftDrawn ? "is-drawn" : ""
+            }`}
+            draggable={false}
+          />
+          <img
+            src="/duel-draw.jpg"
+            alt=""
+            className={`stage-half-right pointer-events-none absolute inset-0 -z-10 h-full w-full object-cover object-[center_43%] ${
+              rightDrawn ? "is-drawn" : ""
+            }`}
+            draggable={false}
+          />
+
+          {muzzleFlashSide === "left" && <div className="muzzle-flash muzzle-left" />}
+          {muzzleFlashSide === "right" && <div className="muzzle-flash muzzle-right" />}
+
+          {foulSide && <div className="foul-vignette" />}
+          {foulSide && (
+            <div className={`foul-stamp foul-stamp-${foulSide}`}>
+              <span className="text-xl leading-none">FOUL!</span>
+              <small className="mt-1 text-[11px] text-red-300">TOO EARLY</small>
+            </div>
+          )}
+
+          <section
+            aria-label="Match action"
+            className={`relative z-10 w-full max-w-[380px] rounded-xl border px-5 py-6 text-center shadow-[0_8px_28px_#0008] transition-colors ${
+              signalLive
+                ? "border-emerald-ink bg-[#121a15f5]"
+                : "border-[#7f674a] bg-[#17130ff5]"
+            }`}
+          >
+            <div aria-live="polite">
+              <p className={`${eyebrow} mb-2 text-dust`}>{cardEyebrow}</p>
+              <h2
+                className={`font-west text-[clamp(1.5rem,3.6vw,2.15rem)] leading-tight ${
+                  signalLive ? "text-emerald-ink" : "text-gold"
+                }`}
+              >
+                {cardHeading}
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-cream">{cardSubtitle}</p>
+            </div>
+
+            {latestTx && (duel.status === 4 || (!roundActive && recentNote)) && (
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-3 text-xs">
+                <span className={green}>{latestTx.confirmMs} ms</span>
+                <a
+                  href={explorerTxUrl(latestTx.hash)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-mono text-lilac hover:underline"
+                >
+                  MonadVision <Icon name="external" size={13} />
+                </a>
+              </div>
+            )}
+
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+              {duel.status === 1 && isPlayerA && (
+                <button
+                  type="button"
+                  disabled={!!pendingAction}
+                  className={`${mutedButton} border border-line text-red-300 hover:text-red-200`}
+                  onClick={() => onCancelDuel(duel.id)}
+                >
+                  {pendingAction === "Cancel Duel" ? "Cancelling…" : "Cancel & refund 0.05 MON"}
+                </button>
+              )}
+
+              {(duel.status === 3 || duel.status === 4) && (
+                <button type="button" className={primaryButton} onClick={onBack}>
+                  Back to lobby
+                </button>
+              )}
+
+              {duel.status === 2 && !roundActive && isParticipant && (
+                <button
+                  type="button"
+                  data-duel-action
+                  disabled={!!pendingAction}
+                  className={primaryButton}
+                  onClick={() => onStartRound(duel.id)}
+                >
+                  <Icon name="flag" size={16} />
+                  {pendingAction === "Start Round"
+                    ? "Starting…"
+                    : duel.roundNumber === 0
+                      ? "Ready up"
+                      : `Next round (${duel.roundNumber + 1})`}
+                </button>
+              )}
+
+              {roundActive && !signalLive && !roundTimedOut && isParticipant && (
+                <button
+                  type="button"
+                  data-duel-action
+                  disabled={!!pendingAction}
+                  className={`${mutedButton} border border-line`}
+                  onClick={handleTriggerShoot}
+                >
+                  {pendingAction === "Shoot" ? "Firing…" : "Wait for draw (early = foul)"}
+                </button>
+              )}
+
+              {roundActive && signalLive && !roundTimedOut && isParticipant && (
+                <button
+                  type="button"
+                  data-duel-action
+                  disabled={!!pendingAction}
+                  className={primaryButton}
+                  onClick={handleTriggerShoot}
+                >
+                  <Icon name="bolt" size={17} />
+                  {pendingAction === "Shoot" ? "Firing…" : "Draw [Space]"}
+                </button>
+              )}
+
+              {roundTimedOut && isParticipant && (
+                <button
+                  type="button"
+                  disabled={!!pendingAction}
+                  className={primaryButton}
+                  onClick={() => onVoidRound(duel.id)}
+                >
+                  {pendingAction === "Void Round" ? "Voiding…" : "Void round"}
+                </button>
+              )}
+
+              {canClaimAbandoned && (
+                <button
+                  type="button"
+                  disabled={!!pendingAction}
+                  className={`${mutedButton} border border-red-500/50 text-red-300`}
+                  onClick={() => onClaimAbandoned(duel.id)}
+                >
+                  {pendingAction === "Claim Abandoned"
+                    ? "Claiming…"
+                    : "Claim abandoned (+50 Rank)"}
+                </button>
+              )}
+            </div>
+
+            {duel.status === 2 && !canClaimAbandoned && idleSeconds > 15n && (
+              <p className="mt-3 text-xs text-dust">
+                Idle {idleSeconds.toString()}s / {ABANDON_TIMEOUT_SECONDS.toString()}s before
+                abandon claim
+              </p>
+            )}
+          </section>
         </div>
-        <div>
-          Signal Block:{" "}
-          <strong>{duel.signalBlock > 0n ? `#${duel.signalBlock.toString()}` : "—"}</strong>
-        </div>
-        {duel.status === 2 && (
-          <div>
-            Idle: <strong>{idleSeconds.toString()}s</strong> / {ABANDON_TIMEOUT_SECONDS.toString()}s
-          </div>
-        )}
-      </div>
 
-      {/* Main Signal Stage */}
-      <div className={`signal-stage ${stageClass}`}>
-        <div className="stage-headline">{stageHeadline}</div>
-        <p className="stage-sub">{stageSub}</p>
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 border-t border-line px-3 py-3.5 sm:gap-6 sm:px-5">
+          <section aria-label={isParticipant ? "You" : "Player A"} className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <h3 className="font-bold text-cream">{isParticipant ? "You" : "Player A"}</h3>
+              <span className="text-sm text-dust">
+                {leftTrophies} · {leftLeague.name}
+              </span>
+            </div>
+            <p className="mt-0.5 font-mono text-sm text-dust">{shortAddr(leftAddr)}</p>
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <div role="img" className="flex gap-1.5" aria-label={`${leftWins} round wins`}>
+                {[0, 1].map((i) => (
+                  <span
+                    key={i}
+                    className={`h-2.5 w-2.5 rounded-full border ${
+                      i < leftWins ? "border-gold bg-gold" : "border-[#998169]"
+                    }`}
+                  />
+                ))}
+              </div>
+              {lastConfirmMs != null ? (
+                <span className={green}>{lastConfirmMs} ms</span>
+              ) : (
+                <span className="text-sm text-dust">{leftDrawn ? "Drawn!" : "Ready"}</span>
+              )}
+            </div>
+          </section>
 
-        <div className="stage-actions">
-          {duel.status === 1 && isPlayerA && (
-            <button
-              className="btn btn-danger"
-              disabled={!!pendingAction}
-              onClick={() => onCancelDuel(duel.id)}
-            >
-              {pendingAction === "Cancel Duel" ? "Cancelling..." : "Cancel Duel & Refund 0.01 MON"}
-            </button>
-          )}
+          <span
+            className="font-mono text-sm font-semibold whitespace-nowrap text-gold sm:text-lg"
+            aria-label={`Score ${leftWins} to ${rightWins}`}
+          >
+            {leftWins}–{rightWins}
+          </span>
 
-          {duel.status === 2 && isParticipant && !roundActive && (
-            <button
-              className="btn btn-primary btn-lg"
-              disabled={!!pendingAction}
-              onClick={() => onStartRound(duel.id)}
-            >
-              {pendingAction === "Start Round" ? "Starting..." : "Start Next Round"}
-            </button>
-          )}
-
-          {roundActive && !roundTimedOut && isParticipant && (
-            <button
-              className={`btn btn-shoot ${signalLive ? "btn-shoot-live" : "btn-shoot-early"}`}
-              disabled={!!pendingAction}
-              onClick={() => onShoot(duel.id)}
-            >
-              {pendingAction === "Shoot"
-                ? "Firing..."
-                : signalLive
-                  ? "SHOOT! (SPACE)"
-                  : "SHOOT (WARNING: EARLY = FOUL)"}
-            </button>
-          )}
-
-          {roundTimedOut && isParticipant && (
-            <button
-              className="btn btn-secondary btn-lg"
-              disabled={!!pendingAction}
-              onClick={() => onVoidRound(duel.id)}
-            >
-              {pendingAction === "Void Round" ? "Voiding..." : "Void Timed-Out Round"}
-            </button>
-          )}
-
-          {canClaimAbandoned && (
-            <button
-              className="btn btn-danger"
-              disabled={!!pendingAction}
-              onClick={() => onClaimAbandoned(duel.id)}
-            >
-              {pendingAction === "Claim Abandoned"
-                ? "Claiming..."
-                : "Claim Abandoned Win (0.02 MON)"}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Last Round Result Banner */}
-      {lastRoundResult && lastRoundResult.duelId === duel.id && (
-        <div className={`result-banner ${lastRoundResult.isFoul ? "result-foul" : "result-valid"}`}>
-          <div>
-            <strong>
-              Round {lastRoundResult.roundNumber}:{" "}
-              {lastRoundResult.isFoul ? "FOUL (Early Shot!)" : "VALID SHOT!"}
-            </strong>{" "}
-            — Shooter <code>{shortAddr(lastRoundResult.shooter)}</code> at block{" "}
-            <code>#{lastRoundResult.shotBlock.toString()}</code> (signal{" "}
-            <code>#{lastRoundResult.signalBlock.toString()}</code>) → Point to{" "}
-            <code>{shortAddr(lastRoundResult.roundWinner)}</code>
-          </div>
-          <div className="result-links">
-            <span className="confirm-badge">Confirmed in {lastRoundResult.confirmMs} ms</span>
-            <a href={explorerTxUrl(lastRoundResult.txHash)} target="_blank" rel="noreferrer">
-              View Tx ↗
-            </a>
-          </div>
-        </div>
-      )}
-
-      {/* Duel Transaction Log */}
-      {duelTxs.length > 0 && (
-        <div className="card tx-card">
-          <h3>Your Duel Transactions (Monad Testnet)</h3>
-          <ul className="tx-list">
-            {duelTxs.map((tx) => (
-              <li key={tx.id}>
-                <span>
-                  <strong>{tx.action}</strong> {tx.detail ? `· ${tx.detail}` : ""} (block #
-                  {tx.blockNumber.toString()})
+          <section
+            aria-label={isParticipant ? "Opponent" : "Player B"}
+            className="min-w-0 text-right"
+          >
+            <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+              <h3 className="font-bold text-cream">{isParticipant ? "Opponent" : "Player B"}</h3>
+              {rightAddr !== ZERO_ADDR && (
+                <span className="text-sm text-dust">
+                  {rightTrophies} · {rightLeague.name}
                 </span>
-                <span className="tx-right">
-                  <span className="confirm-badge">{tx.confirmMs} ms</span>
-                  <a href={explorerTxUrl(tx.hash)} target="_blank" rel="noreferrer">
-                    {tx.hash.slice(0, 10)}... ↗
-                  </a>
-                </span>
-              </li>
-            ))}
-          </ul>
+              )}
+            </div>
+            <p className="mt-0.5 font-mono text-sm text-dust">
+              {rightAddr === ZERO_ADDR ? "Open slot…" : shortAddr(rightAddr)}
+            </p>
+            <div className="mt-2 flex flex-row-reverse flex-wrap items-center gap-x-3 gap-y-1">
+              <div role="img" className="flex gap-1.5" aria-label={`${rightWins} round wins`}>
+                {[0, 1].map((i) => (
+                  <span
+                    key={i}
+                    className={`h-2.5 w-2.5 rounded-full border ${
+                      i < rightWins ? "border-gold bg-gold" : "border-[#998169]"
+                    }`}
+                  />
+                ))}
+              </div>
+              <span className="text-sm text-dust">{opponentStatus}</span>
+            </div>
+          </section>
         </div>
-      )}
-    </div>
+      </section>
+
+      <details open={duelTxs.length > 0} className={`${panel} group mt-4`}>
+        <summary className="flex min-h-12 cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 rounded-xl px-4 py-1.5 text-sm font-semibold hover:bg-[#ffffff05] [&::-webkit-details-marker]:hidden">
+          <Icon name="ledger" size={17} />
+          <span>On-chain duel receipts</span>
+          <span className="font-normal text-dust">{duelTxs.length} events</span>
+          <span
+            aria-hidden="true"
+            className="ml-auto h-2 w-2 rotate-45 border-r border-b border-dust group-open:rotate-[225deg]"
+          />
+        </summary>
+        <div className="border-t border-line px-4">
+          {duelTxs.length > 0 ? (
+            <ul className="divide-y divide-line">
+              {duelTxs.map((row) => (
+                <li
+                  key={row.id}
+                  className="flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-1.5 text-sm"
+                >
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <Icon name={row.action === "Shoot" ? "target" : "flag"} size={16} />
+                    <strong>{row.action}</strong>
+                    <span className="text-dust">
+                      {row.detail ? `${row.detail} · ` : ""}block #{row.blockNumber.toString()}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4">
+                    <span className={green}>{row.confirmMs} ms</span>
+                    <a
+                      href={explorerTxUrl(row.hash)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex min-h-9 items-center gap-1 font-mono text-lilac hover:underline"
+                    >
+                      {row.hash.slice(0, 10)}… <Icon name="external" size={14} />
+                    </a>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="py-3 text-sm text-dust">
+              Confirmed Monad Testnet transactions for this duel appear here.
+            </p>
+          )}
+        </div>
+      </details>
+    </>
   );
 }

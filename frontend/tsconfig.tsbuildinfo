@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/components/duelarena.tsx","./src/components/lobby.tsx","./src/config/monad.ts","./src/config/wagmi.ts","./src/hooks/useflashduel.ts","./src/lib/gamekey.ts","../deployments/monadtestnet.json"],"version":"5.9.3"}
+{"root":["./src/app.tsx","./src/main.tsx","./src/components/duelarena.tsx","./src/components/icons.tsx","./src/components/lobby.tsx","./src/config/monad.ts","./src/config/wagmi.ts","./src/hooks/useflashduel.ts","./src/lib/gamekey.ts","./src/lib/sound.ts","../deployments/monadtestnet.json"],"version":"5.9.3"}

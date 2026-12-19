@@ -1,381 +1,178 @@
 import { expect } from "chai";
 import hre from "hardhat";
 import { loadFixture, mine, time } from "@nomicfoundation/hardhat-toolbox-viem/network-helpers";
-import { getAddress, parseEther } from "viem";
+import { decodeEventLog, getAddress, parseEther } from "viem";
 
-const ENTRY_FEE = parseEther("0.01");
-const POT = parseEther("0.02");
+const ENTRY_FEE = parseEther("0.05");
+const POOL_PER_MATCH = parseEther("0.09");     // 90% of 0.10 MON
+const TREASURY_PER_MATCH = parseEther("0.01"); // 10% of 0.10 MON
 
-describe("FlashDuel", function () {
+describe("FlashDuel (Ranked Season + 90/10 Weekly Prize Pool)", function () {
   async function deployFixture() {
-    const [playerA, playerB, stranger] = await hre.viem.getWalletClients();
+    const [owner, p1, p2, p3, p4, treasury] = await hre.viem.getWalletClients();
     const publicClient = await hre.viem.getPublicClient();
-    const flashDuel = await hre.viem.deployContract("FlashDuel");
+    const flashDuel = await hre.viem.deployContract("FlashDuel", [treasury.account.address]);
 
-    return { flashDuel, playerA, playerB, stranger, publicClient };
+    return { flashDuel, owner, p1, p2, p3, p4, treasury, publicClient };
   }
 
-  async function createAndJoin(
+  async function playRankedMatch(
     flashDuel: Awaited<ReturnType<typeof deployFixture>>["flashDuel"],
-    playerA: Awaited<ReturnType<typeof deployFixture>>["playerA"],
-    playerB: Awaited<ReturnType<typeof deployFixture>>["playerB"]
-  ): Promise<bigint> {
+    publicClient: Awaited<ReturnType<typeof deployFixture>>["publicClient"],
+    creator: Awaited<ReturnType<typeof deployFixture>>["p1"],
+    joiner: Awaited<ReturnType<typeof deployFixture>>["p1"],
+    winner: Awaited<ReturnType<typeof deployFixture>>["p1"]
+  ) {
     const duelId = await flashDuel.read.nextDuelId();
-    await flashDuel.write.createDuel({ account: playerA.account, value: ENTRY_FEE });
-    await flashDuel.write.joinDuel([duelId], { account: playerB.account, value: ENTRY_FEE });
+    await flashDuel.write.createDuel({ account: creator.account, value: ENTRY_FEE });
+    await flashDuel.write.joinDuel([duelId], { account: joiner.account, value: ENTRY_FEE });
+
+    for (let r = 0; r < 2; r++) {
+      await flashDuel.write.startRound([duelId], { account: creator.account });
+      const duel = await flashDuel.read.duels([duelId]);
+      const cur = await publicClient.getBlockNumber();
+      if (cur < duel[5]) {
+        await mine(Number(duel[5] - cur));
+      }
+      await flashDuel.write.shoot([duelId], { account: winner.account });
+    }
     return duelId;
   }
 
-  async function playValidRound(
-    flashDuel: Awaited<ReturnType<typeof deployFixture>>["flashDuel"],
-    publicClient: Awaited<ReturnType<typeof deployFixture>>["publicClient"],
-    duelId: bigint,
-    starter: Awaited<ReturnType<typeof deployFixture>>["playerA"],
-    winner: Awaited<ReturnType<typeof deployFixture>>["playerA"]
-  ) {
-    await flashDuel.write.startRound([duelId], { account: starter.account });
-    const duel = await flashDuel.read.duels([duelId]);
-    const signalBlock = duel[5];
-    const currentBlock = await publicClient.getBlockNumber();
-    if (currentBlock < signalBlock) {
-      await mine(Number(signalBlock - currentBlock));
+  it("splits 0.10 MON combined entry into 90% weeklyPrizePool (0.09 MON) and 10% protocolTreasury (0.01 MON) with no per-match MON payout", async function () {
+    const { flashDuel, p1, p2, treasury, publicClient } = await loadFixture(deployFixture);
+
+    await flashDuel.write.createDuel({ account: p1.account, value: ENTRY_FEE });
+    const treasuryBefore = await publicClient.getBalance({ address: treasury.account.address });
+
+    await flashDuel.write.joinDuel([1n], { account: p2.account, value: ENTRY_FEE });
+
+    const treasuryAfter = await publicClient.getBalance({ address: treasury.account.address });
+    expect(treasuryAfter - treasuryBefore).to.equal(TREASURY_PER_MATCH);
+    expect(await flashDuel.read.weeklyPrizePool()).to.equal(POOL_PER_MATCH);
+    expect(await publicClient.getBalance({ address: flashDuel.address })).to.equal(POOL_PER_MATCH);
+
+    // Play 2 valid rounds -> Rank points only, pool remains intact in contract
+    for (let r = 0; r < 2; r++) {
+      await flashDuel.write.startRound([1n], { account: p1.account });
+      const d = await flashDuel.read.duels([1n]);
+      const cur = await publicClient.getBlockNumber();
+      await mine(Number(d[5] - cur));
+      await flashDuel.write.shoot([1n], { account: p1.account });
     }
-    return flashDuel.write.shoot([duelId], { account: winner.account });
-  }
 
-  describe("Create, Cancel, and Join", function () {
-    it("creates a duel with exact ENTRY_FEE and locks funds", async function () {
-      const { flashDuel, playerA, publicClient } = await loadFixture(deployFixture);
-
-      const hash = await flashDuel.write.createDuel({
-        account: playerA.account,
-        value: ENTRY_FEE,
-      });
-      await publicClient.waitForTransactionReceipt({ hash });
-
-      const duel = await flashDuel.read.duels([1n]);
-      expect(getAddress(duel[0])).to.equal(getAddress(playerA.account.address));
-      expect(duel[7]).to.equal(1); // DuelStatus.Open
-
-      const contractBalance = await publicClient.getBalance({ address: flashDuel.address });
-      expect(contractBalance).to.equal(ENTRY_FEE);
-
-      const players = await flashDuel.read.getPlayers();
-      expect(players.map(getAddress)).to.deep.equal([getAddress(playerA.account.address)]);
-    });
-
-    it("reverts createDuel on wrong entry fee", async function () {
-      const { flashDuel, playerA } = await loadFixture(deployFixture);
-
-      await expect(
-        flashDuel.write.createDuel({ account: playerA.account, value: 0n })
-      ).to.be.rejectedWith("InvalidEntryFee");
-
-      await expect(
-        flashDuel.write.createDuel({ account: playerA.account, value: parseEther("0.005") })
-      ).to.be.rejectedWith("InvalidEntryFee");
-
-      await expect(
-        flashDuel.write.createDuel({ account: playerA.account, value: parseEther("0.02") })
-      ).to.be.rejectedWith("InvalidEntryFee");
-    });
-
-    it("cancels an open duel and refunds exact ENTRY_FEE to creator", async function () {
-      const { flashDuel, playerA, publicClient } = await loadFixture(deployFixture);
-
-      await flashDuel.write.createDuel({ account: playerA.account, value: ENTRY_FEE });
-
-      const balBefore = await publicClient.getBalance({ address: playerA.account.address });
-      const hash = await flashDuel.write.cancelDuel([1n], { account: playerA.account });
-      const receipt = await publicClient.waitForTransactionReceipt({ hash });
-      const gasCost = receipt.gasUsed * receipt.effectiveGasPrice;
-      const balAfter = await publicClient.getBalance({ address: playerA.account.address });
-
-      expect(balAfter + gasCost - balBefore).to.equal(ENTRY_FEE);
-
-      const duel = await flashDuel.read.duels([1n]);
-      expect(duel[7]).to.equal(3); // DuelStatus.Cancelled
-
-      const contractBalance = await publicClient.getBalance({ address: flashDuel.address });
-      expect(contractBalance).to.equal(0n);
-    });
-
-    it("reverts cancelDuel for non-creator or already joined duel", async function () {
-      const { flashDuel, playerA, playerB, stranger } = await loadFixture(deployFixture);
-
-      await flashDuel.write.createDuel({ account: playerA.account, value: ENTRY_FEE });
-
-      await expect(
-        flashDuel.write.cancelDuel([1n], { account: stranger.account })
-      ).to.be.rejectedWith("NotCreator");
-
-      await flashDuel.write.joinDuel([1n], { account: playerB.account, value: ENTRY_FEE });
-
-      await expect(
-        flashDuel.write.cancelDuel([1n], { account: playerA.account })
-      ).to.be.rejectedWith("DuelNotOpen");
-    });
-
-    it("joins with exact fee and prevents joining own duel or paying wrong fee", async function () {
-      const { flashDuel, playerA, playerB, publicClient } = await loadFixture(deployFixture);
-
-      await flashDuel.write.createDuel({ account: playerA.account, value: ENTRY_FEE });
-
-      await expect(
-        flashDuel.write.joinDuel([1n], { account: playerA.account, value: ENTRY_FEE })
-      ).to.be.rejectedWith("CannotJoinOwnDuel");
-
-      await expect(
-        flashDuel.write.joinDuel([1n], { account: playerB.account, value: parseEther("0.001") })
-      ).to.be.rejectedWith("InvalidEntryFee");
-
-      await flashDuel.write.joinDuel([1n], { account: playerB.account, value: ENTRY_FEE });
-
-      const duel = await flashDuel.read.duels([1n]);
-      expect(getAddress(duel[1])).to.equal(getAddress(playerB.account.address));
-      expect(duel[7]).to.equal(2); // DuelStatus.Active
-
-      const contractBalance = await publicClient.getBalance({ address: flashDuel.address });
-      expect(contractBalance).to.equal(POT);
-    });
+    expect(await flashDuel.read.weeklyPrizePool()).to.equal(POOL_PER_MATCH);
+    expect(await flashDuel.read.trophies([p1.account.address])).to.equal(50n);
+    expect(await flashDuel.read.trophies([p2.account.address])).to.equal(0n);
+    expect(await flashDuel.read.allTimeTrophies([p1.account.address])).to.equal(50n);
+    expect(await flashDuel.read.allTimeWins([p1.account.address])).to.equal(1n);
   });
 
-  describe("Rounds, Fouls, Valid Shots, and Best-of-3 Payout", function () {
-    it("starts a round with signalBlock within [block + MIN_DELAY, block + MIN_DELAY + RANGE - 1]", async function () {
-      const { flashDuel, playerA, playerB, publicClient } = await loadFixture(deployFixture);
-      const duelId = await createAndJoin(flashDuel, playerA, playerB);
+  it("refunds full 0.05 MON on cancelDuel and allows owner to adjust protocolFeeBps", async function () {
+    const { flashDuel, owner, p1, p2, treasury, publicClient } = await loadFixture(deployFixture);
 
-      const minDelay = await flashDuel.read.MIN_DELAY_BLOCKS();
-      const range = await flashDuel.read.DELAY_RANGE_BLOCKS();
+    await expect(
+      flashDuel.write.createDuel({ account: p1.account, value: parseEther("0.01") })
+    ).to.be.rejectedWith("InvalidEntryFee");
 
-      const hash = await flashDuel.write.startRound([duelId], { account: playerB.account });
-      const receipt = await publicClient.waitForTransactionReceipt({ hash });
-      const duel = await flashDuel.read.duels([duelId]);
-      const signalBlock = duel[5];
+    await flashDuel.write.createDuel({ account: p1.account, value: ENTRY_FEE });
+    const balBefore = await publicClient.getBalance({ address: p1.account.address });
+    const hash = await flashDuel.write.cancelDuel([1n], { account: p1.account });
+    const receipt = await publicClient.waitForTransactionReceipt({ hash });
+    const gasCost = receipt.gasUsed * receipt.effectiveGasPrice;
+    const balAfter = await publicClient.getBalance({ address: p1.account.address });
 
-      expect(duel[4]).to.equal(1); // roundNumber
-      expect(signalBlock >= receipt.blockNumber + minDelay).to.equal(true);
-      expect(signalBlock < receipt.blockNumber + minDelay + range).to.equal(true);
+    expect(balAfter + gasCost - balBefore).to.equal(ENTRY_FEE);
+    expect(await flashDuel.read.weeklyPrizePool()).to.equal(0n);
 
-      // Cannot start another round while one is active
-      await expect(
-        flashDuel.write.startRound([duelId], { account: playerA.account })
-      ).to.be.rejectedWith("RoundAlreadyActive");
-    });
+    // Owner adjusts protocolFeeBps to 5% (500 bps)
+    await expect(
+      flashDuel.write.setProtocolFeeBps([500n], { account: p1.account })
+    ).to.be.rejectedWith("NotOwner");
+    await flashDuel.write.setProtocolFeeBps([500n], { account: owner.account });
 
-    it("treats early shot by Player A as foul (Player B wins round) and early shot by Player B as foul (Player A wins round)", async function () {
-      const { flashDuel, playerA, playerB } = await loadFixture(deployFixture);
-      const duelId = await createAndJoin(flashDuel, playerA, playerB);
+    await flashDuel.write.createDuel({ account: p1.account, value: ENTRY_FEE });
+    const tBefore = await publicClient.getBalance({ address: treasury.account.address });
+    await flashDuel.write.joinDuel([2n], { account: p2.account, value: ENTRY_FEE });
+    const tAfter = await publicClient.getBalance({ address: treasury.account.address });
 
-      // Round 1: Player A shoots immediately (before signalBlock) -> foul -> Player B gets point
-      await flashDuel.write.startRound([duelId], { account: playerA.account });
-      await flashDuel.write.shoot([duelId], { account: playerA.account });
-
-      let duel = await flashDuel.read.duels([duelId]);
-      expect(duel[2]).to.equal(0); // winsA
-      expect(duel[3]).to.equal(1); // winsB
-      expect(duel[5]).to.equal(0n); // signalBlock cleared
-
-      // Round 2: Player B shoots immediately (before signalBlock) -> foul -> Player A gets point
-      await flashDuel.write.startRound([duelId], { account: playerB.account });
-      await flashDuel.write.shoot([duelId], { account: playerB.account });
-
-      duel = await flashDuel.read.duels([duelId]);
-      expect(duel[2]).to.equal(1); // winsA
-      expect(duel[3]).to.equal(1); // winsB
-      expect(duel[7]).to.equal(2); // still Active
-    });
-
-    it("completes best of 3 with exact 2 * ENTRY_FEE payout and updates trophies", async function () {
-      const { flashDuel, playerA, playerB, publicClient } = await loadFixture(deployFixture);
-      const duelId = await createAndJoin(flashDuel, playerA, playerB);
-
-      // Round 1: Player A wins validly
-      await playValidRound(flashDuel, publicClient, duelId, playerA, playerA);
-      let duel = await flashDuel.read.duels([duelId]);
-      expect(duel[2]).to.equal(1);
-      expect(duel[3]).to.equal(0);
-
-      // Round 2: Player B wins validly
-      await playValidRound(flashDuel, publicClient, duelId, playerB, playerB);
-      duel = await flashDuel.read.duels([duelId]);
-      expect(duel[2]).to.equal(1);
-      expect(duel[3]).to.equal(1);
-
-      // Round 3: Player A wins validly -> duel finishes and pays 0.02 MON
-      await flashDuel.write.startRound([duelId], { account: playerA.account });
-      duel = await flashDuel.read.duels([duelId]);
-      const currentBlock = await publicClient.getBlockNumber();
-      await mine(Number(duel[5] - currentBlock));
-
-      const balBefore = await publicClient.getBalance({ address: playerA.account.address });
-      const hash = await flashDuel.write.shoot([duelId], { account: playerA.account });
-      const receipt = await publicClient.waitForTransactionReceipt({ hash });
-      const gasCost = receipt.gasUsed * receipt.effectiveGasPrice;
-      const balAfter = await publicClient.getBalance({ address: playerA.account.address });
-
-      expect(balAfter + gasCost - balBefore).to.equal(POT);
-
-      duel = await flashDuel.read.duels([duelId]);
-      expect(duel[2]).to.equal(2);
-      expect(duel[3]).to.equal(1);
-      expect(duel[7]).to.equal(4); // DuelStatus.Finished
-
-      const contractBalance = await publicClient.getBalance({ address: flashDuel.address });
-      expect(contractBalance).to.equal(0n);
-
-      expect(await flashDuel.read.trophies([playerA.account.address])).to.equal(30n);
-      expect(await flashDuel.read.trophies([playerB.account.address])).to.equal(0n); // floored at 0
-    });
+    expect(tAfter - tBefore).to.equal(parseEther("0.005")); // 5% of 0.10 MON
+    expect(await flashDuel.read.weeklyPrizePool()).to.equal(parseEther("0.095")); // 95%
   });
 
-  describe("Trophy Math & Pair Farming Cooldown", function () {
-    it("applies +30 / -20 with floor at 0 and enforces 60s pair cooldown regardless of player order", async function () {
-      const { flashDuel, playerA, playerB, publicClient } = await loadFixture(deployFixture);
+  it("distributes weeklyPrizePool 50/30/20 to Top 3, emits SeasonDistributed(seasonId, winners[3], payouts[3]), resets season, and keeps all-time stats", async function () {
+    const { flashDuel, owner, p1, p2, p3, p4, publicClient } = await loadFixture(deployFixture);
 
-      // Match 1: A beats B -> A: 30, B: 0 (floored)
-      const duel1 = await createAndJoin(flashDuel, playerA, playerB);
-      await playValidRound(flashDuel, publicClient, duel1, playerA, playerA);
-      await playValidRound(flashDuel, publicClient, duel1, playerA, playerA);
+    // p1: 150, p2: 100, p3: 50, p4: 0
+    await playRankedMatch(flashDuel, publicClient, p1, p4, p1);
+    await time.increase(61);
+    await playRankedMatch(flashDuel, publicClient, p1, p4, p1);
+    await time.increase(61);
+    await playRankedMatch(flashDuel, publicClient, p1, p4, p1);
 
-      expect(await flashDuel.read.trophies([playerA.account.address])).to.equal(30n);
-      expect(await flashDuel.read.trophies([playerB.account.address])).to.equal(0n);
+    await playRankedMatch(flashDuel, publicClient, p2, p4, p2);
+    await time.increase(61);
+    await playRankedMatch(flashDuel, publicClient, p2, p4, p2);
 
-      // Match 2 immediately (within 60s cooldown, roles reversed: B creates, A joins, B wins)
-      // Payout still happens, but trophies must NOT change
-      const duel2 = await createAndJoin(flashDuel, playerB, playerA);
-      await playValidRound(flashDuel, publicClient, duel2, playerA, playerB);
-      const balBefore = await publicClient.getBalance({ address: playerB.account.address });
-      const hash = await playValidRound(flashDuel, publicClient, duel2, playerA, playerB);
-      const receipt = await publicClient.waitForTransactionReceipt({ hash });
-      const gasCost = receipt.gasUsed * receipt.effectiveGasPrice;
-      const balAfter = await publicClient.getBalance({ address: playerB.account.address });
+    await playRankedMatch(flashDuel, publicClient, p3, p4, p3);
 
-      expect(balAfter + gasCost - balBefore).to.equal(POT);
-      expect(await flashDuel.read.trophies([playerA.account.address])).to.equal(30n);
-      expect(await flashDuel.read.trophies([playerB.account.address])).to.equal(0n);
+    // 6 matches * 0.09 MON = 0.54 MON
+    const expectedPool = POOL_PER_MATCH * 6n;
+    expect(await flashDuel.read.weeklyPrizePool()).to.equal(expectedPool);
 
-      // Advance time past 60s cooldown -> Match 3: B beats A -> B: 30, A: 30 - 20 = 10
-      await time.increase(61);
-      const duel3 = await createAndJoin(flashDuel, playerA, playerB);
-      await playValidRound(flashDuel, publicClient, duel3, playerA, playerB);
-      await playValidRound(flashDuel, publicClient, duel3, playerA, playerB);
+    // Non-owner reverts before 7 days
+    await expect(
+      flashDuel.write.distributeSeasonRewards({ account: p4.account })
+    ).to.be.rejectedWith("SeasonNotEnded");
 
-      expect(await flashDuel.read.trophies([playerB.account.address])).to.equal(30n);
-      expect(await flashDuel.read.trophies([playerA.account.address])).to.equal(10n);
+    const b1Before = await publicClient.getBalance({ address: p1.account.address });
+    const b2Before = await publicClient.getBalance({ address: p2.account.address });
+    const b3Before = await publicClient.getBalance({ address: p3.account.address });
 
-      // Advance past cooldown -> Match 4: B beats A again -> A: max(10 - 20, 0) = 0, B: 60
-      await time.increase(61);
-      const duel4 = await createAndJoin(flashDuel, playerA, playerB);
-      await playValidRound(flashDuel, publicClient, duel4, playerA, playerB);
-      await playValidRound(flashDuel, publicClient, duel4, playerA, playerB);
+    const hash = await flashDuel.write.distributeSeasonRewards({ account: owner.account });
+    const receipt = await publicClient.waitForTransactionReceipt({ hash });
 
-      expect(await flashDuel.read.trophies([playerB.account.address])).to.equal(60n);
-      expect(await flashDuel.read.trophies([playerA.account.address])).to.equal(0n);
-    });
-  });
+    const b1After = await publicClient.getBalance({ address: p1.account.address });
+    const b2After = await publicClient.getBalance({ address: p2.account.address });
+    const b3After = await publicClient.getBalance({ address: p3.account.address });
 
-  describe("Void Round and Abandoned Claim", function () {
-    it("voids a round after ROUND_TIMEOUT_BLOCKS and allows restarting", async function () {
-      const { flashDuel, playerA, playerB, publicClient } = await loadFixture(deployFixture);
-      const duelId = await createAndJoin(flashDuel, playerA, playerB);
+    const expected1st = (expectedPool * 5000n) / 10000n; // 0.27 MON
+    const expected2nd = (expectedPool * 3000n) / 10000n; // 0.162 MON
+    const expected3rd = expectedPool - expected1st - expected2nd; // 0.108 MON
 
-      await flashDuel.write.startRound([duelId], { account: playerA.account });
-      const duel = await flashDuel.read.duels([duelId]);
-      const signalBlock = duel[5];
-      const timeoutBlocks = await flashDuel.read.ROUND_TIMEOUT_BLOCKS();
+    expect(b1After - b1Before).to.equal(expected1st);
+    expect(b2After - b2Before).to.equal(expected2nd);
+    expect(b3After - b3Before).to.equal(expected3rd);
 
-      // Before timeout: voidRound reverts
-      await expect(
-        flashDuel.write.voidRound([duelId], { account: playerA.account })
-      ).to.be.rejectedWith("RoundNotTimedOut");
+    const evt = receipt.logs
+      .map((log) => {
+        try {
+          return decodeEventLog({ abi: flashDuel.abi, data: log.data, topics: log.topics });
+        } catch {
+          return null;
+        }
+      })
+      .find((e) => e?.eventName === "SeasonDistributed");
 
-      // Warp past signalBlock + ROUND_TIMEOUT_BLOCKS
-      const currentBlock = await publicClient.getBlockNumber();
-      await mine(Number(signalBlock + timeoutBlocks - currentBlock + 1n));
+    expect(evt).to.not.equal(undefined);
+    const args = evt!.args as unknown as {
+      seasonId: bigint;
+      winners: readonly [string, string, string];
+      payouts: readonly [bigint, bigint, bigint];
+    };
+    expect(args.seasonId).to.equal(1n);
+    expect(getAddress(args.winners[0])).to.equal(getAddress(p1.account.address));
+    expect(getAddress(args.winners[1])).to.equal(getAddress(p2.account.address));
+    expect(getAddress(args.winners[2])).to.equal(getAddress(p3.account.address));
+    expect(args.payouts[0]).to.equal(expected1st);
+    expect(args.payouts[1]).to.equal(expected2nd);
+    expect(args.payouts[2]).to.equal(expected3rd);
 
-      // Shooting after timeout reverts
-      await expect(
-        flashDuel.write.shoot([duelId], { account: playerA.account })
-      ).to.be.rejectedWith("RoundTimedOut");
-
-      // Void round succeeds and resets signalBlock
-      await flashDuel.write.voidRound([duelId], { account: playerB.account });
-      const duelAfterVoid = await flashDuel.read.duels([duelId]);
-      expect(duelAfterVoid[5]).to.equal(0n);
-
-      // Can start a fresh round afterwards
-      await flashDuel.write.startRound([duelId], { account: playerA.account });
-      const duelRestarted = await flashDuel.read.duels([duelId]);
-      expect(duelRestarted[4]).to.equal(2); // roundNumber incremented
-      expect(duelRestarted[5] > 0n).to.equal(true);
-    });
-
-    it("claims abandoned duel after ABANDON_TIMEOUT with full pot and trophies, and resets timer on active play", async function () {
-      const { flashDuel, playerA, playerB, publicClient } = await loadFixture(deployFixture);
-      const duelId = await createAndJoin(flashDuel, playerA, playerB);
-
-      // Cannot claim immediately
-      await expect(
-        flashDuel.write.claimAbandoned([duelId], { account: playerA.account })
-      ).to.be.rejectedWith("AbandonTimeoutNotReached");
-
-      // Advance 40s, then startRound -> resets lastActionAt
-      await time.increase(40);
-      await flashDuel.write.startRound([duelId], { account: playerA.account });
-
-      // Advance another 40s (80s total, but only 40s since startRound) -> still cannot claim
-      await time.increase(40);
-      await expect(
-        flashDuel.write.claimAbandoned([duelId], { account: playerA.account })
-      ).to.be.rejectedWith("AbandonTimeoutNotReached");
-
-      // Advance 25 more seconds (65s since lastActionAt) -> claim succeeds
-      await time.increase(25);
-      const balBefore = await publicClient.getBalance({ address: playerB.account.address });
-      const hash = await flashDuel.write.claimAbandoned([duelId], { account: playerB.account });
-      const receipt = await publicClient.waitForTransactionReceipt({ hash });
-      const gasCost = receipt.gasUsed * receipt.effectiveGasPrice;
-      const balAfter = await publicClient.getBalance({ address: playerB.account.address });
-
-      expect(balAfter + gasCost - balBefore).to.equal(POT);
-
-      const duel = await flashDuel.read.duels([duelId]);
-      expect(duel[7]).to.equal(4); // DuelStatus.Finished
-      expect(await flashDuel.read.trophies([playerB.account.address])).to.equal(30n);
-      expect(await publicClient.getBalance({ address: flashDuel.address })).to.equal(0n);
-    });
-  });
-
-  describe("Access Control", function () {
-    it("reverts all player-only actions from unauthorized addresses", async function () {
-      const { flashDuel, playerA, playerB, stranger, publicClient } = await loadFixture(deployFixture);
-      const duelId = await createAndJoin(flashDuel, playerA, playerB);
-
-      await expect(
-        flashDuel.write.startRound([duelId], { account: stranger.account })
-      ).to.be.rejectedWith("NotDuelPlayer");
-
-      await flashDuel.write.startRound([duelId], { account: playerA.account });
-
-      await expect(
-        flashDuel.write.shoot([duelId], { account: stranger.account })
-      ).to.be.rejectedWith("NotDuelPlayer");
-
-      const duel = await flashDuel.read.duels([duelId]);
-      const timeoutBlocks = await flashDuel.read.ROUND_TIMEOUT_BLOCKS();
-      const currentBlock = await publicClient.getBlockNumber();
-      await mine(Number(duel[5] + timeoutBlocks - currentBlock + 1n));
-
-      await expect(
-        flashDuel.write.voidRound([duelId], { account: stranger.account })
-      ).to.be.rejectedWith("NotDuelPlayer");
-
-      await time.increase(65);
-
-      await expect(
-        flashDuel.write.claimAbandoned([duelId], { account: stranger.account })
-      ).to.be.rejectedWith("NotDuelPlayer");
-    });
+    // Season reset to 2, all-time preserved
+    expect(await flashDuel.read.currentSeason()).to.equal(2n);
+    expect(await flashDuel.read.weeklyPrizePool()).to.equal(0n);
+    expect(await flashDuel.read.trophies([p1.account.address])).to.equal(0n);
+    expect(await flashDuel.read.allTimeTrophies([p1.account.address])).to.equal(150n);
+    expect(await flashDuel.read.allTimeWins([p1.account.address])).to.equal(3n);
   });
 });

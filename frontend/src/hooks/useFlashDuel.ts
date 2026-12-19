@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createPublicClient,
   decodeEventLog,
+  formatEther,
   type Address,
   type Hex,
   type TransactionReceipt,
@@ -28,11 +29,14 @@ export interface DuelView {
   signalBlock: bigint;
   lastActionAt: bigint;
   status: DuelStatus;
+  season: bigint;
+  entryFee: bigint;
 }
 
 export interface LeaderboardEntry {
   address: Address;
   trophies: number;
+  allTimeTrophies: number;
 }
 
 export interface TxRecord {
@@ -57,26 +61,25 @@ export interface LastRoundResult {
   confirmMs: number;
 }
 
-const publicClient = createPublicClient({
+export const publicClient = createPublicClient({
   chain: monadTestnet,
   transport: createMonadTransport(),
   pollingInterval: 500,
 });
 
-function parseDuelTuple(
-  id: bigint,
-  raw: readonly [Address, Address, number, number, number, bigint, bigint, number]
-): DuelView {
+function parseDuelTuple(id: bigint, raw: readonly unknown[]): DuelView {
   return {
     id,
-    playerA: raw[0],
-    playerB: raw[1],
+    playerA: raw[0] as Address,
+    playerB: raw[1] as Address,
     winsA: Number(raw[2]),
     winsB: Number(raw[3]),
     roundNumber: Number(raw[4]),
-    signalBlock: BigInt(raw[5]),
-    lastActionAt: BigInt(raw[6]),
+    signalBlock: BigInt(raw[5] as bigint | number),
+    lastActionAt: BigInt(raw[6] as bigint | number),
     status: Number(raw[7]) as DuelStatus,
+    season: raw.length > 8 ? BigInt(raw[8] as bigint | number) : 1n,
+    entryFee: raw.length > 9 ? BigInt(raw[9] as bigint | number) : ENTRY_FEE_WEI,
   };
 }
 
@@ -84,6 +87,10 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
   const [blockNumber, setBlockNumber] = useState<bigint>(0n);
   const [blockTimestamp, setBlockTimestamp] = useState<bigint>(0n);
   const [gameKeyBalance, setGameKeyBalance] = useState<bigint>(0n);
+  const [contractOwner, setContractOwner] = useState<Address | null>(null);
+  const [currentSeason, setCurrentSeason] = useState<number>(1);
+  const [seasonEndTime, setSeasonEndTime] = useState<number>(0);
+  const [weeklyPrizePool, setWeeklyPrizePool] = useState<bigint>(0n);
   const [duels, setDuels] = useState<DuelView[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [txHistory, setTxHistory] = useState<TxRecord[]>([]);
@@ -100,7 +107,16 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
     if (refreshingFullRef.current) return;
     refreshingFullRef.current = true;
     try {
-      const [block, balance, nextIdRaw, playersRaw] = await Promise.all([
+      const [
+        block,
+        balance,
+        nextIdRaw,
+        playersRaw,
+        ownerRaw,
+        seasonRaw,
+        endTimeRaw,
+        poolRaw,
+      ] = await Promise.all([
         publicClient.getBlock({ blockTag: "latest" }),
         publicClient.getBalance({ address: gameKey.account.address }),
         publicClient.readContract({
@@ -113,11 +129,43 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
           abi: FLASH_DUEL_ABI,
           functionName: "getPlayers",
         }),
+        publicClient
+          .readContract({
+            address: FLASH_DUEL_ADDRESS,
+            abi: FLASH_DUEL_ABI,
+            functionName: "owner",
+          })
+          .catch(() => null),
+        publicClient
+          .readContract({
+            address: FLASH_DUEL_ADDRESS,
+            abi: FLASH_DUEL_ABI,
+            functionName: "currentSeason",
+          })
+          .catch(() => 1n),
+        publicClient
+          .readContract({
+            address: FLASH_DUEL_ADDRESS,
+            abi: FLASH_DUEL_ABI,
+            functionName: "seasonEndTime",
+          })
+          .catch(() => 0n),
+        publicClient
+          .readContract({
+            address: FLASH_DUEL_ADDRESS,
+            abi: FLASH_DUEL_ABI,
+            functionName: "weeklyPrizePool",
+          })
+          .catch(() => 0n),
       ]);
 
       setBlockNumber(block.number);
       setBlockTimestamp(block.timestamp);
       setGameKeyBalance(balance);
+      if (ownerRaw) setContractOwner(ownerRaw as Address);
+      setCurrentSeason(Number(seasonRaw));
+      setSeasonEndTime(Number(endTimeRaw));
+      setWeeklyPrizePool(BigInt(poolRaw as bigint | number));
 
       const nextId = nextIdRaw as bigint;
       const totalDuels = nextId > 1n ? nextId - 1n : 0n;
@@ -129,7 +177,9 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
         duelIds.push(i);
       }
 
-      const [duelTuples, trophyValues] = await Promise.all([
+      const players = playersRaw as Address[];
+
+      const [duelTuples, seasonTrophyValues, allTimeTrophyValues] = await Promise.all([
         Promise.all(
           duelIds.map((id) =>
             publicClient.readContract({
@@ -141,7 +191,7 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
           )
         ),
         Promise.all(
-          (playersRaw as Address[]).map((addr) =>
+          players.map((addr) =>
             publicClient.readContract({
               address: FLASH_DUEL_ADDRESS,
               abi: FLASH_DUEL_ABI,
@@ -150,23 +200,32 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
             })
           )
         ),
+        Promise.all(
+          players.map((addr) =>
+            publicClient
+              .readContract({
+                address: FLASH_DUEL_ADDRESS,
+                abi: FLASH_DUEL_ABI,
+                functionName: "allTimeTrophies",
+                args: [addr],
+              })
+              .catch(() => 0n)
+          )
+        ),
       ]);
 
       const parsedDuels: DuelView[] = duelTuples.map((raw, idx) =>
-        parseDuelTuple(
-          duelIds[idx],
-          raw as readonly [Address, Address, number, number, number, bigint, bigint, number]
-        )
+        parseDuelTuple(duelIds[idx], raw as readonly unknown[])
       );
       setDuels(parsedDuels);
 
-      const players = playersRaw as Address[];
       const entries: LeaderboardEntry[] = players
         .map((address, i) => ({
           address,
-          trophies: Number(trophyValues[i] as bigint),
+          trophies: Number(seasonTrophyValues[i] as bigint),
+          allTimeTrophies: Number(allTimeTrophyValues[i] as bigint),
         }))
-        .sort((a, b) => b.trophies - a.trophies);
+        .sort((a, b) => b.trophies - a.trophies || b.allTimeTrophies - a.allTimeTrophies);
       setLeaderboard(entries);
     } catch (err) {
       console.error("refreshState error:", err);
@@ -175,7 +234,6 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
     }
   }, [gameKey.account.address]);
 
-  // Lightweight fast poll ONLY when inside an active duel (2 calls: latest block + current duel)
   const refreshActiveDuel = useCallback(async (duelId: bigint) => {
     if (refreshingDuelRef.current) return;
     refreshingDuelRef.current = true;
@@ -193,10 +251,7 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
       setBlockNumber(block.number);
       setBlockTimestamp(block.timestamp);
 
-      const updated = parseDuelTuple(
-        duelId,
-        rawDuel as readonly [Address, Address, number, number, number, bigint, bigint, number]
-      );
+      const updated = parseDuelTuple(duelId, rawDuel as readonly unknown[]);
       setDuels((prev) => {
         const exists = prev.some((d) => d.id === duelId);
         if (!exists) return [updated, ...prev];
@@ -209,23 +264,17 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
     }
   }, []);
 
-  // Relaxed lobby/leaderboard/balance polling (2.5s in lobby, 3s while in duel)
   useEffect(() => {
     refreshState();
     const intervalMs = selectedDuelId !== null ? 3000 : 2500;
-    const timer = setInterval(() => {
-      refreshState();
-    }, intervalMs);
+    const timer = setInterval(() => refreshState(), intervalMs);
     return () => clearInterval(timer);
   }, [refreshState, selectedDuelId]);
 
-  // Fast block + duel polling ONLY while inside a duel screen
   useEffect(() => {
     if (selectedDuelId === null) return;
     refreshActiveDuel(selectedDuelId);
-    const timer = setInterval(() => {
-      refreshActiveDuel(selectedDuelId);
-    }, 500);
+    const timer = setInterval(() => refreshActiveDuel(selectedDuelId), 500);
     return () => clearInterval(timer);
   }, [refreshActiveDuel, selectedDuelId]);
 
@@ -239,6 +288,7 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
 
   const parseReceiptDetails = useCallback(
     (receipt: TransactionReceipt, confirmMs: number): string | undefined => {
+      let summary: string | undefined;
       for (const log of receipt.logs) {
         if (log.address.toLowerCase() !== FLASH_DUEL_ADDRESS.toLowerCase()) continue;
         try {
@@ -247,6 +297,13 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
             data: log.data,
             topics: log.topics,
           });
+          if (decoded.eventName === "EntryFeeSplit") {
+            const args = decoded.args as unknown as {
+              poolContribution: bigint;
+              treasuryFee: bigint;
+            };
+            summary = `+${formatEther(args.poolContribution)} MON to Weekly Pool · +${formatEther(args.treasuryFee)} MON to Treasury`;
+          }
           if (decoded.eventName === "RoundResolved") {
             const args = decoded.args as unknown as {
               duelId: bigint;
@@ -268,18 +325,15 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
               txHash: receipt.transactionHash,
               confirmMs,
             });
-            return args.isFoul
+            summary = args.isFoul
               ? `FOUL at block #${args.shotBlock} (signal #${args.signalBlock})`
               : `VALID SHOT at block #${args.shotBlock}`;
-          }
-          if (decoded.eventName === "DuelEnded") {
-            return "Duel settled — 0.02 MON paid out";
           }
         } catch {
           // ignore non-matching logs
         }
       }
-      return undefined;
+      return summary;
     },
     []
   );
@@ -297,9 +351,6 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
       setErrorMsg(null);
       setPendingAction(action);
       try {
-        // Preflight check + exact gas estimation (+15% buffer) for all non-shoot
-        // actions so we never waste gas on reverts or overpay Monad's gasLimit fee.
-        // Skipped on shoot() to preserve reflex reaction speed.
         let gasLimit: bigint = GAS_LIMITS[functionName];
         if (functionName !== "shoot") {
           const estimated = await publicClient.estimateContractGas({
@@ -352,7 +403,8 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
         return receipt;
       } catch (err: unknown) {
         const e = err as { shortMessage?: string; details?: string; message?: string };
-        const base = e?.shortMessage || (err instanceof Error ? err.message.split("\n")[0] : String(err));
+        const base =
+          e?.shortMessage || (err instanceof Error ? err.message.split("\n")[0] : String(err));
         const detail = e?.details && !base.includes(e.details) ? ` (${e.details})` : "";
         setErrorMsg(`${action} failed: ${(base + detail).slice(0, 220)}`);
         return null;
@@ -365,7 +417,7 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
   );
 
   const createDuel = useCallback(async () => {
-    const receipt = await sendGameTx("Create Duel", "createDuel", [], ENTRY_FEE_WEI);
+    const receipt = await sendGameTx("Create Ranked Duel", "createDuel", [], ENTRY_FEE_WEI);
     if (!receipt) return null;
     for (const log of receipt.logs) {
       if (log.address.toLowerCase() !== FLASH_DUEL_ADDRESS.toLowerCase()) continue;
@@ -392,7 +444,7 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
   );
 
   const joinDuel = useCallback(
-    (id: bigint) => sendGameTx("Join Duel", "joinDuel", [id], ENTRY_FEE_WEI, id),
+    (id: bigint) => sendGameTx("Join Ranked Duel", "joinDuel", [id], ENTRY_FEE_WEI, id),
     [sendGameTx]
   );
 
@@ -420,6 +472,10 @@ export function useFlashDuel(gameKey: GameKeyState, selectedDuelId: bigint | nul
     blockNumber,
     blockTimestamp,
     gameKeyBalance,
+    contractOwner,
+    currentSeason,
+    seasonEndTime,
+    weeklyPrizePool,
     duels,
     leaderboard,
     trophiesByAddress,

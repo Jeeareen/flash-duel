@@ -4,26 +4,62 @@ pragma solidity ^0.8.24;
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
 /// @title FlashDuel
-/// @notice 1v1 reflex duel where the smart contract acts as both referee and escrow.
-/// @dev MVP note: signalBlock is readable on-chain (commit-reveal is on the mainnet roadmap).
+/// @notice 1v1 reflex arcade duel on Monad Testnet backed by a Weekly Leaderboard Prize Pool.
+///         - Every player pays 0.05 MON (+ own network gas) to enter a Ranked Season Duel.
+///         - 90% (0.045 MON/player) accumulates in weeklyPrizePool; 10% (0.005 MON/player) routes
+///           to protocolTreasury (adjustable protocolFeeBps by owner).
+///         - Individual matches award Season Rank points only (+50 win / -20 loss, min 0).
+///         - At season end (7 days, or triggered by owner for live demos), weeklyPrizePool is
+///           distributed to the Top 3 ranked players: 1st 50%, 2nd 30%, 3rd 20%.
 contract FlashDuel is ReentrancyGuard {
     // -------------------------------------------------------------------------
-    // Constants (tunable before deployment)
+    // Constants & Configurable Economics
     // -------------------------------------------------------------------------
 
-    uint256 public constant ENTRY_FEE = 0.01 ether;
+    uint256 public constant ENTRY_FEE = 0.05 ether;
+    uint256 public constant MAX_PROTOCOL_FEE_BPS = 2000; // max 20%
+    uint256 public constant BPS_DENOMINATOR = 10_000;
+
+    uint256 public constant FIRST_PLACE_BPS = 5000;  // 50%
+    uint256 public constant SECOND_PLACE_BPS = 3000; // 30%
+    uint256 public constant THIRD_PLACE_BPS = 2000;  // 20%
+
+    uint64 public constant SEASON_DURATION = 7 days;
+
     uint64 public constant MIN_DELAY_BLOCKS = 8;
     uint64 public constant DELAY_RANGE_BLOCKS = 12;
     uint64 public constant ROUND_TIMEOUT_BLOCKS = 40;
     uint64 public constant ABANDON_TIMEOUT = 60; // seconds
 
-    uint256 public constant TROPHY_WIN = 30;
+    uint256 public constant TROPHY_WIN = 50;
     uint256 public constant TROPHY_LOSS = 20;
     uint256 public constant TROPHY_COOLDOWN = 60; // seconds
     uint8 public constant WINS_TO_FINISH = 2;
 
+    address public owner;
+    address public protocolTreasury;
+    uint256 public protocolFeeBps = 1000; // default 10% (90% -> weeklyPrizePool)
+
     // -------------------------------------------------------------------------
-    // Types & Storage
+    // Season & Prize Pool State
+    // -------------------------------------------------------------------------
+
+    uint256 public currentSeason = 1;
+    uint64 public seasonStartTime;
+    uint64 public seasonEndTime;
+    uint256 public weeklyPrizePool;
+
+    // Season-scoped rankings (O(1) instant reset on new season)
+    mapping(uint256 => mapping(address => uint256)) public seasonTrophies;
+    mapping(uint256 => address[]) public seasonPlayers;
+    mapping(uint256 => mapping(address => bool)) private isSeasonPlayer;
+
+    // Persistent all-time stats (never reset)
+    mapping(address => uint256) public allTimeTrophies;
+    mapping(address => uint256) public allTimeWins;
+
+    // -------------------------------------------------------------------------
+    // Duel Types & Storage
     // -------------------------------------------------------------------------
 
     enum DuelStatus {
@@ -43,15 +79,14 @@ contract FlashDuel is ReentrancyGuard {
         uint64 signalBlock;
         uint64 lastActionAt;
         DuelStatus status;
+        uint256 season;
+        uint256 entryFee;
     }
 
     uint256 public nextDuelId = 1;
     mapping(uint256 => Duel) public duels;
-    mapping(address => uint256) public trophies;
     mapping(bytes32 => uint256) public lastTrophyMatch;
 
-    // Lightweight player registry so the UI can load the leaderboard without
-    // scanning wide eth_getLogs block ranges.
     address[] public players;
     mapping(address => bool) private isKnownPlayer;
 
@@ -59,6 +94,9 @@ contract FlashDuel is ReentrancyGuard {
     // Errors
     // -------------------------------------------------------------------------
 
+    error NotOwner();
+    error ZeroAddress();
+    error FeeTooHigh();
     error InvalidEntryFee();
     error DuelNotOpen();
     error DuelNotActive();
@@ -70,15 +108,23 @@ contract FlashDuel is ReentrancyGuard {
     error RoundTimedOut();
     error RoundNotTimedOut();
     error AbandonTimeoutNotReached();
+    error SeasonNotEnded();
     error TransferFailed();
 
     // -------------------------------------------------------------------------
     // Events
     // -------------------------------------------------------------------------
 
-    event DuelCreated(uint256 indexed duelId, address indexed creator, uint256 entryFee);
+    event DuelCreated(uint256 indexed duelId, address indexed creator, uint256 season, uint256 entryFee);
     event DuelCancelled(uint256 indexed duelId, address indexed creator, uint256 refundAmount);
-    event DuelJoined(uint256 indexed duelId, address indexed playerA, address indexed playerB, uint256 pot);
+    event DuelJoined(uint256 indexed duelId, address indexed playerA, address indexed playerB, uint256 season);
+    event EntryFeeSplit(
+        uint256 indexed duelId,
+        uint256 indexed season,
+        uint256 poolContribution,
+        uint256 treasuryFee,
+        uint256 newWeeklyPrizePool
+    );
     event RoundStarted(uint256 indexed duelId, uint8 roundNumber, uint64 signalBlock, address indexed startedBy);
     event RoundResolved(
         uint256 indexed duelId,
@@ -97,21 +143,58 @@ contract FlashDuel is ReentrancyGuard {
         uint256 indexed duelId,
         address indexed winner,
         address indexed loser,
-        uint256 payout,
-        uint256 winnerTrophies,
-        uint256 loserTrophies,
+        uint256 season,
+        uint256 winnerSeasonTrophies,
+        uint256 loserSeasonTrophies,
         bool trophiesUpdated
     );
+    event SeasonDistributed(uint256 indexed seasonId, address[3] winners, uint256[3] payouts);
+    event ConfigUpdated(address protocolTreasury, uint256 protocolFeeBps);
 
     // -------------------------------------------------------------------------
-    // External Functions
+    // Modifiers & Constructor
     // -------------------------------------------------------------------------
 
-    /// @notice Create a new open duel by locking exactly ENTRY_FEE.
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert NotOwner();
+        _;
+    }
+
+    constructor(address _protocolTreasury) {
+        if (_protocolTreasury == address(0)) revert ZeroAddress();
+        owner = msg.sender;
+        protocolTreasury = _protocolTreasury;
+        seasonStartTime = uint64(block.timestamp);
+        seasonEndTime = uint64(block.timestamp) + SEASON_DURATION;
+    }
+
+    // -------------------------------------------------------------------------
+    // Owner Configuration
+    // -------------------------------------------------------------------------
+
+    function setProtocolFeeBps(uint256 newFeeBps) external onlyOwner {
+        if (newFeeBps > MAX_PROTOCOL_FEE_BPS) revert FeeTooHigh();
+        protocolFeeBps = newFeeBps;
+        emit ConfigUpdated(protocolTreasury, protocolFeeBps);
+    }
+
+    function setProtocolTreasury(address newTreasury) external onlyOwner {
+        if (newTreasury == address(0)) revert ZeroAddress();
+        protocolTreasury = newTreasury;
+        emit ConfigUpdated(protocolTreasury, protocolFeeBps);
+    }
+
+    // -------------------------------------------------------------------------
+    // Ranked Season Duel Functions
+    // -------------------------------------------------------------------------
+
+    /// @notice Create an open Ranked Season duel by locking 0.05 MON.
+    ///         The 90/10 split runs on joinDuel so unjoined duels remain 100% refundable.
     function createDuel() external payable returns (uint256 id) {
         if (msg.value != ENTRY_FEE) revert InvalidEntryFee();
 
         id = nextDuelId++;
+        uint256 season = currentSeason;
         duels[id] = Duel({
             playerA: msg.sender,
             playerB: address(0),
@@ -120,51 +203,66 @@ contract FlashDuel is ReentrancyGuard {
             roundNumber: 0,
             signalBlock: 0,
             lastActionAt: uint64(block.timestamp),
-            status: DuelStatus.Open
+            status: DuelStatus.Open,
+            season: season,
+            entryFee: ENTRY_FEE
         });
 
-        _registerPlayer(msg.sender);
-
-        emit DuelCreated(id, msg.sender, ENTRY_FEE);
+        _registerPlayer(msg.sender, season);
+        emit DuelCreated(id, msg.sender, season, ENTRY_FEE);
     }
 
-    /// @notice Cancel an unjoined duel and refund ENTRY_FEE to the creator.
+    /// @notice Cancel an unjoined open duel and refund the full 0.05 MON to creator.
     function cancelDuel(uint256 id) external nonReentrant {
         Duel storage duel = duels[id];
 
-        // Checks
         if (duel.status != DuelStatus.Open) revert DuelNotOpen();
         if (msg.sender != duel.playerA) revert NotCreator();
 
-        // Effects (mark cancelled BEFORE sending funds)
+        // Effects before interaction (CEI)
         duel.status = DuelStatus.Cancelled;
         duel.lastActionAt = uint64(block.timestamp);
 
-        emit DuelCancelled(id, msg.sender, ENTRY_FEE);
+        uint256 refund = duel.entryFee;
+        emit DuelCancelled(id, msg.sender, refund);
 
-        // Interaction (use .call instead of .transfer for Monad gas compatibility)
-        (bool ok, ) = payable(msg.sender).call{value: ENTRY_FEE}("");
+        (bool ok, ) = payable(msg.sender).call{value: refund}("");
         if (!ok) revert TransferFailed();
     }
 
-    /// @notice Join an open duel by locking exactly ENTRY_FEE.
-    function joinDuel(uint256 id) external payable {
+    /// @notice Join an open Ranked Season duel (0.05 MON).
+    ///         Splits combined 0.10 MON: 90% -> weeklyPrizePool, 10% -> protocolTreasury.
+    function joinDuel(uint256 id) external payable nonReentrant {
         Duel storage duel = duels[id];
 
         if (duel.status != DuelStatus.Open) revert DuelNotOpen();
-        if (msg.value != ENTRY_FEE) revert InvalidEntryFee();
+        if (msg.value != duel.entryFee) revert InvalidEntryFee();
         if (msg.sender == duel.playerA) revert CannotJoinOwnDuel();
 
+        // Effects first (CEI)
         duel.playerB = msg.sender;
         duel.status = DuelStatus.Active;
         duel.lastActionAt = uint64(block.timestamp);
 
-        _registerPlayer(msg.sender);
+        _registerPlayer(msg.sender, duel.season);
+        emit DuelJoined(id, duel.playerA, msg.sender, duel.season);
 
-        emit DuelJoined(id, duel.playerA, msg.sender, ENTRY_FEE * 2);
+        uint256 totalEntry = duel.entryFee * 2;
+        uint256 treasuryCut = (totalEntry * protocolFeeBps) / BPS_DENOMINATOR;
+        uint256 poolCut = totalEntry - treasuryCut; // default 90%
+
+        weeklyPrizePool += poolCut;
+
+        emit EntryFeeSplit(id, duel.season, poolCut, treasuryCut, weeklyPrizePool);
+
+        // Interaction last
+        if (treasuryCut > 0) {
+            (bool ok, ) = payable(protocolTreasury).call{value: treasuryCut}("");
+            if (!ok) revert TransferFailed();
+        }
     }
 
-    /// @notice Start a round by setting a pseudo-random signalBlock ahead of the current block.
+    /// @notice Start a round by picking a pseudo-random signalBlock ahead of current block.
     function startRound(uint256 id) external {
         Duel storage duel = duels[id];
 
@@ -193,13 +291,10 @@ contract FlashDuel is ReentrancyGuard {
         emit RoundStarted(id, duel.roundNumber, sigBlock, msg.sender);
     }
 
-    /// @notice Fire a shot in the current round.
-    ///         Shooting before signalBlock is a foul (opponent wins the round).
-    ///         First valid shot at or after signalBlock wins the round.
+    /// @notice Fire a shot. Before signalBlock = foul (opponent wins round); at/after = valid shot.
     function shoot(uint256 id) external nonReentrant {
         Duel storage duel = duels[id];
 
-        // Checks
         if (duel.status != DuelStatus.Active) revert DuelNotActive();
         if (!_isPlayer(duel, msg.sender)) revert NotDuelPlayer();
         if (duel.signalBlock == 0) revert NoActiveRound();
@@ -207,7 +302,6 @@ contract FlashDuel is ReentrancyGuard {
             revert RoundTimedOut();
         }
 
-        // Effects
         uint64 sigBlock = duel.signalBlock;
         bool isFoul = block.number < sigBlock;
         address opponent = msg.sender == duel.playerA ? duel.playerB : duel.playerA;
@@ -234,14 +328,13 @@ contract FlashDuel is ReentrancyGuard {
             duel.winsB
         );
 
-        // Settle match if best-of-3 winner reached (CEI inside _settleDuel)
         if (duel.winsA == WINS_TO_FINISH || duel.winsB == WINS_TO_FINISH) {
             address loser = roundWinner == duel.playerA ? duel.playerB : duel.playerA;
             _settleDuel(id, duel, roundWinner, loser);
         }
     }
 
-    /// @notice Void a round if nobody shot within ROUND_TIMEOUT_BLOCKS after signalBlock.
+    /// @notice Void a timed-out round so a fresh round can start.
     function voidRound(uint256 id) external {
         Duel storage duel = duels[id];
 
@@ -258,11 +351,10 @@ contract FlashDuel is ReentrancyGuard {
         emit RoundVoided(id, duel.roundNumber, msg.sender);
     }
 
-    /// @notice Claim the win, trophies, and full pot if an active duel has been idle for ABANDON_TIMEOUT.
+    /// @notice Claim Rank win if opponent abandons an active duel for ABANDON_TIMEOUT seconds.
     function claimAbandoned(uint256 id) external nonReentrant {
         Duel storage duel = duels[id];
 
-        // Checks
         if (duel.status != DuelStatus.Active) revert DuelNotActive();
         if (!_isPlayer(duel, msg.sender)) revert NotDuelPlayer();
         if (block.timestamp < uint256(duel.lastActionAt) + ABANDON_TIMEOUT) {
@@ -270,30 +362,107 @@ contract FlashDuel is ReentrancyGuard {
         }
 
         address loser = msg.sender == duel.playerA ? duel.playerB : duel.playerA;
-
         emit DuelAbandoned(id, msg.sender, loser);
 
-        // Effects + Interaction inside _settleDuel
         _settleDuel(id, duel, msg.sender, loser);
+    }
+
+    // -------------------------------------------------------------------------
+    // Weekly Season Distribution (Top 3: 50% / 30% / 20%)
+    // -------------------------------------------------------------------------
+
+    /// @notice Distribute weeklyPrizePool to the Top 3 ranked players of currentSeason.
+    ///         Callable by anyone once seasonEndTime is reached, or by owner anytime for live demos.
+    function distributeSeasonRewards() external nonReentrant {
+        if (msg.sender != owner && block.timestamp < seasonEndTime) {
+            revert SeasonNotEnded();
+        }
+
+        uint256 endedSeason = currentSeason;
+        (address first, address second, address third) = getTop3ForSeason(endedSeason);
+
+        uint256 pool = weeklyPrizePool;
+        uint256 p1 = first != address(0) ? (pool * FIRST_PLACE_BPS) / BPS_DENOMINATOR : 0;
+        uint256 p2 = second != address(0) ? (pool * SECOND_PLACE_BPS) / BPS_DENOMINATOR : 0;
+        uint256 p3 = third != address(0) ? (pool - p1 - p2) : 0;
+
+        uint256 totalDistributed = p1 + p2 + p3;
+        uint256 carriedOver = pool - totalDistributed;
+
+        // Effects BEFORE transfers (CEI)
+        weeklyPrizePool = carriedOver;
+        currentSeason = endedSeason + 1;
+        seasonStartTime = uint64(block.timestamp);
+        seasonEndTime = uint64(block.timestamp) + SEASON_DURATION;
+
+        address[3] memory winners = [first, second, third];
+        uint256[3] memory payouts = [p1, p2, p3];
+
+        emit SeasonDistributed(endedSeason, winners, payouts);
+
+        // Interactions (last)
+        for (uint256 i = 0; i < 3; i++) {
+            if (payouts[i] > 0) {
+                (bool ok, ) = payable(winners[i]).call{value: payouts[i]}("");
+                if (!ok) revert TransferFailed();
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
     // View Helpers
     // -------------------------------------------------------------------------
 
-    /// @notice Canonical pair hash independent of argument order.
+    /// @notice Current season trophies for `player` (resets each season).
+    function trophies(address player) external view returns (uint256) {
+        return seasonTrophies[currentSeason][player];
+    }
+
     function getPairHash(address a, address b) public pure returns (bytes32) {
         return a < b ? keccak256(abi.encodePacked(a, b)) : keccak256(abi.encodePacked(b, a));
     }
 
-    /// @notice Return all addresses that have created or joined a duel.
     function getPlayers() external view returns (address[] memory) {
         return players;
     }
 
-    /// @notice Return the total number of known players.
-    function getPlayerCount() external view returns (uint256) {
-        return players.length;
+    function getCurrentSeasonPlayers() external view returns (address[] memory) {
+        return seasonPlayers[currentSeason];
+    }
+
+    /// @notice Compute the Top 3 ranked players with > 0 seasonal trophies for `season`.
+    function getTop3ForSeason(uint256 season)
+        public
+        view
+        returns (address first, address second, address third)
+    {
+        address[] storage list = seasonPlayers[season];
+        uint256 s1;
+        uint256 s2;
+        uint256 s3;
+
+        for (uint256 i = 0; i < list.length; i++) {
+            address p = list[i];
+            uint256 score = seasonTrophies[season][p];
+            if (score == 0) continue;
+
+            if (score > s1) {
+                s3 = s2;
+                third = second;
+                s2 = s1;
+                second = first;
+                s1 = score;
+                first = p;
+            } else if (score > s2) {
+                s3 = s2;
+                third = second;
+                s2 = score;
+                second = p;
+            } else if (score > s3) {
+                s3 = score;
+                third = p;
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -304,36 +473,49 @@ contract FlashDuel is ReentrancyGuard {
         return account == duel.playerA || account == duel.playerB;
     }
 
-    function _registerPlayer(address player) internal {
+    function _registerPlayer(address player, uint256 season) internal {
         if (!isKnownPlayer[player]) {
             isKnownPlayer[player] = true;
             players.push(player);
         }
+        if (!isSeasonPlayer[season][player]) {
+            isSeasonPlayer[season][player] = true;
+            seasonPlayers[season].push(player);
+        }
     }
 
-    /// @dev Strictly follows Checks-Effects-Interactions (state updated before ETH/MON transfer).
+    /// @dev Updates Season Rank + persistent All-Time stats (no per-match MON payout).
     function _settleDuel(uint256 id, Duel storage duel, address winner, address loser) internal {
-        // Effects
         duel.status = DuelStatus.Finished;
         duel.signalBlock = 0;
         duel.lastActionAt = uint64(block.timestamp);
+
+        allTimeWins[winner] += 1;
 
         bytes32 pairHash = getPairHash(winner, loser);
         uint256 lastMatch = lastTrophyMatch[pairHash];
         bool trophiesUpdated = (lastMatch == 0 || block.timestamp >= lastMatch + TROPHY_COOLDOWN);
 
+        uint256 season = currentSeason;
         if (trophiesUpdated) {
             lastTrophyMatch[pairHash] = block.timestamp;
-            trophies[winner] += TROPHY_WIN;
-            trophies[loser] = trophies[loser] > TROPHY_LOSS ? trophies[loser] - TROPHY_LOSS : 0;
+            _registerPlayer(winner, season);
+            _registerPlayer(loser, season);
+            seasonTrophies[season][winner] += TROPHY_WIN;
+            seasonTrophies[season][loser] = seasonTrophies[season][loser] > TROPHY_LOSS
+                ? seasonTrophies[season][loser] - TROPHY_LOSS
+                : 0;
+            allTimeTrophies[winner] += TROPHY_WIN;
         }
 
-        uint256 payout = ENTRY_FEE * 2;
-
-        emit DuelEnded(id, winner, loser, payout, trophies[winner], trophies[loser], trophiesUpdated);
-
-        // Interaction (last)
-        (bool ok, ) = payable(winner).call{value: payout}("");
-        if (!ok) revert TransferFailed();
+        emit DuelEnded(
+            id,
+            winner,
+            loser,
+            season,
+            seasonTrophies[season][winner],
+            seasonTrophies[season][loser],
+            trophiesUpdated
+        );
     }
 }

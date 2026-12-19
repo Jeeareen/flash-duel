@@ -1,0 +1,10 @@
+{
+  "description": "Play a 1v1 Wild West reflex duel with on-chain MON escrow, track reaction times and round wins, and review verified Monad transaction receipts.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

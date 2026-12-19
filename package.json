@@ -7,7 +7,8 @@
     "compile": "hardhat compile",
     "test": "hardhat test",
     "deploy:testnet": "hardhat run scripts/deploy.ts --network monadTestnet",
-    "demo:setup": "hardhat run scripts/demoSetup.ts --network monadTestnet"
+    "demo:setup": "hardhat run scripts/demoSetup.ts --network monadTestnet",
+    "season:distribute": "hardhat run scripts/distributeSeason.ts --network monadTestnet"
   },
   "keywords": [],
   "author": "",

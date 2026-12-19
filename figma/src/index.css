@@ -1,0 +1,52 @@
+@import url('https://fonts.googleapis.com/css2?family=Rye&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+@import 'tailwindcss';
+
+@theme {
+  --font-west: "Rye", Georgia, serif;
+  --font-sans: "DM Sans", sans-serif;
+  --font-mono: "IBM Plex Mono", monospace;
+  --color-gold: #e7b977;
+  --color-cream: #f5ede1;
+  --color-dust: #bdae9d;
+  --color-line: #3e342a;
+  --color-surface: #191613;
+  --color-lilac: #c8b9ff;
+  --color-emerald-ink: #92e6b3;
+}
+
+@utility gold-button {
+  background-color: var(--color-gold);
+  color: #27190e;
+  &:hover { background-color: #f4cc93; }
+  &:focus-visible { outline: 2px solid #ffe0b4; outline-offset: 3px; }
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    color: var(--color-cream);
+    background: #100e0c;
+  }
+
+  button:not(:disabled) { cursor: pointer; }
+
+  :where(a, button, input, select, textarea, summary, [role='button'], [role='tab']):focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
