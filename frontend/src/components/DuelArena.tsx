@@ -113,6 +113,9 @@ export function DuelArena({
   const [shaking, setShaking] = useState(false);
   const [foulSide, setFoulSide] = useState<"left" | "right" | null>(null);
   const [recentNote, setRecentNote] = useState<string>("");
+  const [lastRoundOutcome, setLastRoundOutcome] = useState<
+    "won" | "lost" | "foul_won" | "foul_lost" | null
+  >(null);
 
   const prevSignalLiveRef = useRef(false);
   const prevSignalBlockRef = useRef(duel.signalBlock);
@@ -162,6 +165,7 @@ export function DuelArena({
       setRightDrawn(false);
       setFoulSide(null);
       setRecentNote("");
+      setLastRoundOutcome(null);
       roundShotPlayedRef.current = -1;
       roundJamPlayedRef.current = -1;
       startMatchBgm();
@@ -189,6 +193,7 @@ export function DuelArena({
 
     if (roundResultForDuel.isFoul) {
       setFoulSide(shooterIsLeft ? "left" : "right");
+      setLastRoundOutcome(winnerIsLeft ? "foul_won" : "foul_lost");
       playJamOnce(roundResultForDuel.roundNumber);
       triggerShake();
       setRecentNote(
@@ -198,6 +203,7 @@ export function DuelArena({
       );
     } else {
       setFoulSide(null);
+      setLastRoundOutcome(winnerIsLeft ? "won" : "lost");
       if (shooterIsLeft) {
         triggerMuzzleFlash("left");
         playFirstShotOfRound(roundResultForDuel.roundNumber);
@@ -216,6 +222,7 @@ export function DuelArena({
 
     if (rightIncreased && !leftIncreased && !leftDrawn) {
       setRightDrawn(true);
+      setLastRoundOutcome("lost");
       triggerMuzzleFlash("right");
       playFirstShotOfRound(duel.roundNumber);
       triggerShake();
@@ -223,6 +230,7 @@ export function DuelArena({
     } else if (leftIncreased && !rightIncreased && !leftDrawn) {
       setRightDrawn(true);
       setFoulSide("right");
+      setLastRoundOutcome("foul_won");
       playJamOnce(duel.roundNumber);
       triggerShake();
       setRecentNote((prev) => prev || `Opponent fouled early. Score ${leftWins}–${rightWins}.`);
@@ -312,9 +320,15 @@ export function DuelArena({
   const iWonDuel = winnerAddr ? winnerAddr.toLowerCase() === leftAddr.toLowerCase() : false;
   const latestTx = duelTxs[0] ?? null;
 
+  const wonLastRound = lastRoundOutcome === "won" || lastRoundOutcome === "foul_won";
+  const lostLastRound = lastRoundOutcome === "lost" || lastRoundOutcome === "foul_lost";
+
   let cardEyebrow = `Season #${duel.season.toString()} · Round ${Math.max(1, duel.roundNumber + (roundActive ? 0 : 1))}`;
   let cardHeading = "Take your mark";
   let cardSubtitle = `Both players must give Ready within 20s (${readyTimeLeft}s left).`;
+  let cardBadge: { text: string; className: string } | null = null;
+  let cardStyle = "border-[#7f674a] bg-[#17130ff5]";
+  let headingColor = "text-gold";
 
   if (duel.status === 1) {
     cardEyebrow = `Open Ranked Duel · Season #${duel.season.toString()}`;
@@ -326,15 +340,30 @@ export function DuelArena({
     cardHeading = "Duel cancelled";
     cardSubtitle = "0.05 MON entry fee was refunded to the creator.";
   } else if (duel.status === 4) {
-    cardEyebrow = `Season #${duel.season.toString()} · Match complete`;
+    cardEyebrow = `Season #${duel.season.toString()} · Match complete (${leftWins}–${rightWins})`;
     if (bothForfeited) {
       cardHeading = "No winner";
-      cardSubtitle = "Neither player gave Ready within 20s. Entry fees remain in the Weekly Prize Pool (no refund).";
+      cardSubtitle =
+        "Neither player gave Ready within 20s. Entry fees remain in the Weekly Prize Pool (no refund).";
+      cardStyle = "border-line bg-[#191613f5]";
+    } else if (iWonDuel) {
+      cardBadge = {
+        text: "🏆 MATCH VICTORY",
+        className: "border-gold bg-gold/20 text-gold",
+      };
+      cardHeading = "You won the match!";
+      cardSubtitle = "+30 Season Rank toward the Weekly MON Prize Pool (Top 3 split 50/30/20%)";
+      cardStyle = "border-2 border-gold bg-[#241b0ef5] shadow-[0_0_40px_rgba(231,185,119,0.4)]";
+      headingColor = "text-gold";
     } else {
-      cardHeading = iWonDuel ? "Duel won" : "Duel lost";
-      cardSubtitle = iWonDuel
-        ? "+30 Season Rank toward the Weekly MON Prize Pool (Top 3 split 50/30/20%)"
-        : `${shortAddr(winnerAddr!)} earned +30 Season Rank · −20 Season Rank (min 0)`;
+      cardBadge = {
+        text: "✕ MATCH DEFEAT",
+        className: "border-red-500 bg-red-500/20 text-red-200",
+      };
+      cardHeading = "You lost the match";
+      cardSubtitle = `${shortAddr(winnerAddr!)} earned +30 Season Rank · −20 Season Rank (min 0)`;
+      cardStyle = "border-2 border-red-500 bg-[#260f10f5] shadow-[0_0_36px_rgba(239,68,68,0.4)]";
+      headingColor = "text-red-300";
     }
   } else if (roundTimedOut) {
     cardEyebrow = `Round ${duel.roundNumber}`;
@@ -344,6 +373,8 @@ export function DuelArena({
     cardEyebrow = `Round ${duel.roundNumber}`;
     cardHeading = "Draw!";
     cardSubtitle = "Press Space or click immediately to fire.";
+    cardStyle = "border-2 border-emerald-ink bg-[#102116f5] shadow-[0_0_36px_rgba(146,230,179,0.35)]";
+    headingColor = "text-emerald-ink";
   } else if (roundActive) {
     cardEyebrow = `Round ${duel.roundNumber}`;
     cardHeading = "Hold steady…";
@@ -353,9 +384,13 @@ export function DuelArena({
     if (leftReady && !rightReady) {
       cardHeading = "Opponent missed Ready!";
       cardSubtitle = "Opponent failed to give Ready within 20s. Resolve now to claim the win.";
+      cardStyle = "border-2 border-emerald-ink bg-[#0f2217f5]";
+      headingColor = "text-emerald-ink";
     } else if (rightReady && !leftReady) {
       cardHeading = "You missed Ready!";
       cardSubtitle = "You failed to give Ready within 20s. Opponent wins by forfeit.";
+      cardStyle = "border-2 border-red-500 bg-[#260f10f5]";
+      headingColor = "text-red-300";
     } else {
       cardHeading = "Both missed Ready!";
       cardSubtitle = "Neither player gave Ready within 20s. Neither wins — no refund.";
@@ -364,6 +399,47 @@ export function DuelArena({
     cardEyebrow = `Ready ✓ · ${readyTimeLeft}s left`;
     cardHeading = "Waiting on rival…";
     cardSubtitle = `You are Ready! Opponent has ${readyTimeLeft}s to give Ready or forfeit.`;
+    if (wonLastRound) {
+      cardBadge = {
+        text: `✓ ROUND ${duel.roundNumber} WON · SCORE ${leftWins}–${rightWins}`,
+        className: "border-emerald-ink/70 bg-emerald-ink/15 text-emerald-ink",
+      };
+    } else if (lostLastRound) {
+      cardBadge = {
+        text: `✕ ROUND ${duel.roundNumber} LOST · SCORE ${leftWins}–${rightWins}`,
+        className: "border-red-500/70 bg-red-500/15 text-red-200",
+      };
+    }
+  } else if (wonLastRound) {
+    cardBadge = {
+      text: `✓ ROUND ${duel.roundNumber} WON · SCORE ${leftWins}–${rightWins}`,
+      className: "border-emerald-ink bg-emerald-ink/20 text-emerald-ink",
+    };
+    cardEyebrow = `First to 2 wins the match · ${readyTimeLeft}s to Ready`;
+    cardHeading =
+      lastRoundOutcome === "foul_won"
+        ? `Rival fouled — Round ${duel.roundNumber} yours!`
+        : `You won Round ${duel.roundNumber}!`;
+    cardSubtitle = recentNote
+      ? `${recentNote} Give Ready within ${readyTimeLeft}s for Round ${duel.roundNumber + 1}.`
+      : `Give Ready within ${readyTimeLeft}s for Round ${duel.roundNumber + 1}.`;
+    cardStyle = "border-2 border-emerald-ink bg-[#0f2418f5] shadow-[0_0_38px_rgba(146,230,179,0.4)]";
+    headingColor = "text-emerald-ink";
+  } else if (lostLastRound) {
+    cardBadge = {
+      text: `✕ ROUND ${duel.roundNumber} LOST · SCORE ${leftWins}–${rightWins}`,
+      className: "border-red-500 bg-red-500/20 text-red-200",
+    };
+    cardEyebrow = `First to 2 wins the match · ${readyTimeLeft}s to Ready`;
+    cardHeading =
+      lastRoundOutcome === "foul_lost"
+        ? `Foul — You lost Round ${duel.roundNumber}`
+        : `You lost Round ${duel.roundNumber}`;
+    cardSubtitle = recentNote
+      ? `${recentNote} Give Ready within ${readyTimeLeft}s for Round ${duel.roundNumber + 1}.`
+      : `Give Ready within ${readyTimeLeft}s for Round ${duel.roundNumber + 1}.`;
+    cardStyle = "border-2 border-red-500 bg-[#260f10f5] shadow-[0_0_38px_rgba(239,68,68,0.45)]";
+    headingColor = "text-red-300";
   } else if (recentNote) {
     cardEyebrow = `Round ${duel.roundNumber} complete · ${readyTimeLeft}s to Ready`;
     cardHeading = "Round settled";
@@ -463,18 +539,21 @@ export function DuelArena({
 
           <section
             aria-label="Match action"
-            className={`relative z-10 w-full max-w-[380px] rounded-xl border px-5 py-6 text-center shadow-[0_8px_28px_#0008] transition-colors ${
-              signalLive
-                ? "border-emerald-ink bg-[#121a15f5]"
-                : "border-[#7f674a] bg-[#17130ff5]"
-            }`}
+            className={`relative z-10 w-full max-w-[400px] rounded-xl border px-5 py-6 text-center shadow-[0_8px_28px_#0008] transition-colors ${cardStyle}`}
           >
             <div aria-live="polite">
+              {cardBadge && (
+                <div className="mb-2.5 flex justify-center">
+                  <span
+                    className={`inline-flex items-center rounded-full border px-3 py-1 font-mono text-xs font-bold tracking-wider uppercase ${cardBadge.className}`}
+                  >
+                    {cardBadge.text}
+                  </span>
+                </div>
+              )}
               <p className={`${eyebrow} mb-2 text-dust`}>{cardEyebrow}</p>
               <h2
-                className={`font-west text-[clamp(1.5rem,3.6vw,2.15rem)] leading-tight ${
-                  signalLive ? "text-emerald-ink" : "text-gold"
-                }`}
+                className={`font-west text-[clamp(1.45rem,3.4vw,2.1rem)] leading-tight ${headingColor}`}
               >
                 {cardHeading}
               </h2>
